@@ -89,7 +89,20 @@ systemctl enable --now butler-review-queue.timer
 | `scripts/hermes-sudo.sh on\|off\|status` | Manage Hermes passwordless sudo grant. |
 | `scripts/butler.sh restart\|down\|status\|logs` | Scoped Butler Compose control. Deploy through `ansible-playbook playbooks/services.yml --tags butler-deploy`. |
 | `scripts/dotenv-env.sh render\|status` | Decrypt committed `.env` into `~/.config/butler-iac/runtime.env`, or report setup status without values. |
+| `scripts/browser-watchdog.sh` | Closes Chrome tabs whose renderer stopped answering (`BROWSER_WATCHDOG_DRY=1` only reports) and alerts through Hermes. Run by `browser-watchdog.timer` every 10 min. |
 | `scripts/gh-secrets-sync.sh [--dry-run] [owner/repo ...]` | Push `vault_butler_iac_app_id/key` from Ansible Vault to the repo's `BUTLER_IAC_APP_ID/KEY` Actions secrets (needed by the `bump` job). Run as `ubuntu`. |
+
+## Playwright MCP troubleshooting
+
+Hermes reaches the shared Chrome only through `http://playwright-mcp:8931/mcp`. `172.30.50.10:9223` (CDP) is on `browser-net` and unreachable from Hermes by design; a timeout there says nothing about the browser.
+
+| Symptom | Meaning | Action |
+|---|---|---|
+| `initializeServer: Timeout 30000ms exceeded` on every tool call | A tab's renderer is hung (often after Chrome hit the 2 GB cap); `playwright-mcp` attaches to every tab and waits for all of them | Close the hung tab: `browser-watchdog.timer` does it within ~10 min, or `BROWSER_WATCHDOG_DRY=1 scripts/browser-watchdog.sh` to look, or close it in `https://browser.williamwibowo.com`. Restarting `playwright-mcp` does not help |
+| Connection refused / DNS failure for `playwright-mcp` | The MCP container is down | `docker restart playwright-mcp` |
+| `https://browser.williamwibowo.com` is dead | Chrome is down | Restart `browser` and `browser-cdp-bridge` (tabs are lost, the `browser_config` profile and logins stay) |
+
+After bumping the `playwright-mcp` or Chrome digest, run a real `browser_tabs list`; a running container does not prove the tools work.
 
 ## Migration (existing VPS)
 

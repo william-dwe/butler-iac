@@ -18,6 +18,8 @@
     - gitops-pull-apply.timer
     - resource-alert.service
     - resource-alert.timer
+    - browser-watchdog.service
+    - browser-watchdog.timer
   register: gitops_units
 
 - name: Enable GitOps pull-apply timer
@@ -31,6 +33,14 @@
 - name: Enable resource alert timer
   ansible.builtin.systemd:
     name: resource-alert.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ gitops_units.changed }}"
+
+# Closes hung Chrome tabs that block Playwright MCP (scripts/browser-watchdog.sh), alerting through Hermes `send`.
+- name: Enable browser watchdog timer
+  ansible.builtin.systemd:
+    name: browser-watchdog.timer
     enabled: true
     state: started
     daemon_reload: "{{ gitops_units.changed }}"

@@ -1,0 +1,13 @@
+[Unit]
+Description=Close hung Chrome tabs that block Playwright MCP, alert via Hermes
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+ExecStart=/home/ubuntu/services/butler-iac/scripts/browser-watchdog.sh
+TimeoutStartSec=3min
+Nice=10
+NoNewPrivileges=yes
