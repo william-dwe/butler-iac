@@ -1418,8 +1418,12 @@
           "min": 0,
           "custom": {
             "lineWidth": 1,
-            "fillOpacity": 0,
-            "showPoints": "never"
+            "fillOpacity": 30,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
           }
         },
         "overrides": []
@@ -1473,8 +1477,12 @@
           "min": 0,
           "custom": {
             "lineWidth": 1,
-            "fillOpacity": 0,
-            "showPoints": "never"
+            "fillOpacity": 30,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
           }
         },
         "overrides": []
