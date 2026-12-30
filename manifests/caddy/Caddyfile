@@ -62,6 +62,18 @@ butler.williamwibowo.com {
 	}
 }
 
+# Hivestash: agents use the sign-in and MCP paths, the owner gets the web app.
+hivestash.williamwibowo.com {
+	import private
+	@agents path /mcp /authorize /token /revoke /register /.well-known/*
+	handle @agents {
+		reverse_proxy 127.0.0.1:8795
+	}
+	handle {
+		reverse_proxy 127.0.0.1:3300
+	}
+}
+
 # Public site. Not `import private`: it binds the host's NIC address (the cloud NAT forwards the public IP to it; a
 # 0.0.0.0 bind would clash with the Tailscale-bound sites on :443). UFW lets only Cloudflare's ranges reach 443, and
 # the apex/www records are proxied, so visitors never talk to this host directly.

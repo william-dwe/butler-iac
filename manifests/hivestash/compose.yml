@@ -1,0 +1,62 @@
+name: hivestash # ignored when included from the root docker-compose.yml (project is butler-iac)
+
+# Built from the public repository at a pinned commit; bump all three hashes together.
+x-hivestash: &hivestash
+  image: butler-iac/hivestash:local
+  build: https://github.com/william-dwe/hivestash.git#a8c51245b5a4fc6fb97e4a8dbfe44fbcf1eea61b
+  pull_policy: build
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  hivestash-serve:
+    <<: *hivestash
+    command: serve
+    environment:
+      # Entered on the Butler Secrets page, 12 characters or more. Until then this container restarts.
+      HIVESTASH_OWNER_PASSWORD: ${HIVESTASH_OWNER_PASSWORD:-}
+      HIVESTASH_PRIVATE_URL: https://hivestash.williamwibowo.com
+      HIVESTASH_PRIVATE_ADDR: 0.0.0.0:8795
+      HIVESTASH_PANEL_ADDR: 0.0.0.0:8797 # for hivestash-web only; never publish
+    ports:
+      - 127.0.0.1:8795:8795
+    volumes:
+      - /home/ubuntu/services/hivestash-db:/data:ro
+      - hivestash_state:/state
+      - hivestash_socket:/run/hivestash
+    networks: [hivestash]
+
+  hivestash-web:
+    image: butler-iac/hivestash-web:local
+    build: https://github.com/william-dwe/hivestash.git#a8c51245b5a4fc6fb97e4a8dbfe44fbcf1eea61b:web
+    pull_policy: build
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      HIVESTASH_PANEL_URL: http://hivestash-serve:8797
+    ports:
+      - 127.0.0.1:3300:3000
+    networks: [hivestash]
+
+  # The only writer of hivestash-db (uid 1000 is ubuntu). No network; push to GitHub is off.
+  hivestash-committer:
+    <<: *hivestash
+    command: committer
+    tmpfs: [/tmp]
+    network_mode: none
+    volumes:
+      - /home/ubuntu/services/hivestash-db:/data
+      - hivestash_socket:/run/hivestash
+
+volumes:
+  hivestash_state: {}
+  hivestash_socket: {}
+
+networks:
+  # Its own network, so other stacks cannot reach the panel API.
+  hivestash: {}
