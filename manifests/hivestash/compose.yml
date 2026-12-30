@@ -3,7 +3,7 @@ name: hivestash # ignored when included from the root docker-compose.yml (projec
 # Built from the public repository at a pinned commit; bump all three hashes together.
 x-hivestash: &hivestash
   image: butler-iac/hivestash:local
-  build: https://github.com/william-dwe/hivestash.git#a8c51245b5a4fc6fb97e4a8dbfe44fbcf1eea61b
+  build: https://github.com/william-dwe/hivestash.git#bee8a2338eed3d33b5aeb9933eb2e0e37b27d4e8
   pull_policy: build
   restart: unless-stopped
   read_only: true
@@ -30,7 +30,7 @@ services:
 
   hivestash-web:
     image: butler-iac/hivestash-web:local
-    build: https://github.com/william-dwe/hivestash.git#a8c51245b5a4fc6fb97e4a8dbfe44fbcf1eea61b:web
+    build: https://github.com/william-dwe/hivestash.git#bee8a2338eed3d33b5aeb9933eb2e0e37b27d4e8:web
     pull_policy: build
     restart: unless-stopped
     read_only: true
