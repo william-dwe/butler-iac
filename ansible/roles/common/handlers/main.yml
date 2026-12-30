@@ -1,1 +1,4 @@
-# Common changes have no deferred actions.
+- name: Reload SSH
+  ansible.builtin.systemd_service:
+    name: ssh
+    state: reloaded

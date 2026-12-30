@@ -168,6 +168,7 @@ sudo -E restic restore latest --target /var/tmp/restore --include /home/agentops
 ## Security
 
 - UFW denies incoming traffic by default; it allows `tailscale0` and TCP `22`.
+- SSH is key-only and root cannot log in (`common` role, `tasks/ssh.yml`).
 - Dashboard uses `--insecure` on `0.0.0.0`; safety relies on UFW.
 - Port 443 is open to Cloudflare's IPv4 ranges only (UFW rules from `cloudflare_ipv4_ranges` in the `common` role), for the public website; the cloud security group must allow it too.
 - 9router is published only on `TAILSCALE_IP`; Docker-published ports bypass UFW, so never bind `0.0.0.0`.
