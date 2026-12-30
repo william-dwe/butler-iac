@@ -2,6 +2,8 @@ common_base_packages:
   - git
   - curl
   - gh
+  - gnupg
+  - git-remote-gcrypt
   - ca-certificates
   - acl
   - zsh

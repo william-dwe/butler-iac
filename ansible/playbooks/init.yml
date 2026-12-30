@@ -16,6 +16,8 @@
       tags: [herdr]
     - role: omp
       tags: [omp]
+    - role: hivestash
+      tags: [hivestash]
     - role: dotenvx
       tags: [dotenvx]
     - role: terraform

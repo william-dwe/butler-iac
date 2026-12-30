@@ -1,0 +1,3 @@
+hivestash_gnupg_home: "/home/{{ admin_user }}/.config/butler-iac/gnupg-hivestash"
+hivestash_repo_url: https://github.com/william-dwe/hivestash.git
+hivestash_dir: "/home/{{ admin_user }}/services/hivestash"

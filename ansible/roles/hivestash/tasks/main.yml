@@ -1,0 +1,37 @@
+# Restores the key that encrypts the GitHub copy of hivestash-db. Created by scripts/hivestash-key.sh.
+- name: Create hivestash GnuPG home
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ admin_user }}"
+    group: "{{ admin_user }}"
+    mode: "0700"
+  loop:
+    - "{{ hivestash_gnupg_home | dirname }}"
+    - "{{ hivestash_gnupg_home }}"
+
+- name: Import hivestash GPG key from the vault
+  ansible.builtin.command:
+    cmd: gpg --homedir {{ hivestash_gnupg_home | quote }} --batch --import
+    stdin: "{{ vault_hivestash_gpg_private_key }}"
+  become_user: "{{ admin_user }}"
+  register: hivestash_import
+  changed_when: "'secret keys imported' in hivestash_import.stderr"
+  no_log: true
+  when: vault_hivestash_gpg_private_key is defined
+
+- name: Clone hivestash
+  ansible.builtin.git:
+    repo: "{{ hivestash_repo_url }}"
+    dest: "{{ hivestash_dir }}"
+    version: main
+    update: false
+  become_user: "{{ admin_user }}"
+
+- name: Build the hivestash command
+  ansible.builtin.command:
+    cmd: /usr/local/bin/go build -o /home/{{ admin_user }}/.local/bin/hivestash ./server/cmd/hivestash
+    chdir: "{{ hivestash_dir }}"
+  become_user: "{{ admin_user }}"
+  changed_when: false
+  when: not ansible_check_mode

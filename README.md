@@ -122,6 +122,13 @@ ansible-playbook playbooks/restore.yml -e backup_file=backups/<name>.tar.zst
 
 `scripts/dotenv-env.sh render` (root only) decrypts `.env` using the private key, drops stale `TAILSCALE_IP`/`BUTLER_ORIGIN`/`BUTLER_WEB_ORIGIN` lines, injects current host-derived values for those three, and atomically installs root-owned `~/.config/butler-iac/runtime.env` mode `0600`. It never prints secret values. The `dotenvx` and `butler` Ansible roles call it automatically. `scripts/dotenv-env.sh status` reports CLI/key/render state without values.
 
+### Hivestash GPG key
+
+`hivestash-db` is pushed to a private GitHub repository encrypted with `git-remote-gcrypt`. Its key lives in `~/.config/butler-iac/gnupg-hivestash` (`ubuntu`, `0700`); the copy off this VPS is `vault_hivestash_gpg_private_key` in Ansible Vault. Keep `ansible/secret.txt` in a password manager: without it, or the key, the GitHub copy is unreadable.
+
+- **Once, as administrator:** `scripts/hivestash-key.sh` creates the key if missing and stores it in the vault without printing it. Then commit `vault.yml`.
+- **New VPS:** `init.yml` (tag `hivestash`) imports the key from the vault, clones `hivestash` and builds the command. Then run `scripts/hivestash-key.sh --clone <dir>` to restore `hivestash-db`.
+
 ### Restore key from old VPS
 
 Transferring `~/.config/butler-iac/dotenvx.keys` from an old VPS to a new one is an administrator-only, guided console action; it requires a manual authorization step on the old VPS and is not automated by Ansible or any script in this repo.
