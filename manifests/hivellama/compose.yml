@@ -5,8 +5,8 @@ name: hivellama # ignored when included from the root docker-compose.yml (projec
 services:
   hivellama:
     build:
-      context: https://github.com/william-dwe/hivellama.git#bdcb110f9409a057044134f9de229cc09773caf1
-    image: butler-iac/hivellama:bdcb110f9409
+      context: https://github.com/william-dwe/hivellama.git#6874b89b852a38c0edd763cd2b1f0f96284c3bdc
+    image: butler-iac/hivellama:6874b89b852a
     pull_policy: build
     container_name: hivellama
     restart: unless-stopped
