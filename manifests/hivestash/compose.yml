@@ -3,7 +3,7 @@ name: hivestash # ignored when included from the root docker-compose.yml (projec
 # Built from the public repository at a pinned commit; bump all three hashes together.
 x-hivestash: &hivestash
   image: butler-iac/hivestash:local
-  build: https://github.com/william-dwe/hivestash.git#ff6ca2e0415ab8458d3243bec62cc6f12c331d26
+  build: https://github.com/william-dwe/hivestash.git#8ec942ae467ee44efc5c53a591388fb4cdb44396
   pull_policy: build
   restart: unless-stopped
   read_only: true
@@ -20,6 +20,8 @@ services:
       HIVESTASH_PRIVATE_URL: https://hivestash.williamwibowo.com
       HIVESTASH_PRIVATE_ADDR: 0.0.0.0:8795
       HIVESTASH_PANEL_ADDR: 0.0.0.0:8797 # for hivestash-web only; never publish
+      # Plain-text POST when a captured note cannot be saved. Empty: logged only.
+      HIVESTASH_ALERT_URL: ${HIVESTASH_ALERT_URL:-}
     ports:
       - 127.0.0.1:8795:8795
     volumes:
@@ -30,7 +32,7 @@ services:
 
   hivestash-web:
     image: butler-iac/hivestash-web:local
-    build: https://github.com/william-dwe/hivestash.git#ff6ca2e0415ab8458d3243bec62cc6f12c331d26:web
+    build: https://github.com/william-dwe/hivestash.git#8ec942ae467ee44efc5c53a591388fb4cdb44396:web
     pull_policy: build
     restart: unless-stopped
     read_only: true
