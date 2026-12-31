@@ -1,0 +1,6 @@
+# Server-only build from https://github.com/stablyai/orca/releases. Bump version and sha256 together
+# (value from the release's orca-server-sha256sums.txt).
+orca_version: 1.4.328
+orca_sha256: 44e69c82941aac93f6ccbf0424425af09b1ed18eddeb22a29a41be8edfbd159a
+orca_port: 6768
+orca_dir: "/opt/orca-server-{{ orca_version }}"

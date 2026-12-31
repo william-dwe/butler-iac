@@ -1,0 +1,21 @@
+# Managed by Ansible (role orca).
+[Unit]
+Description=Orca server (coding agents, reachable over Tailscale)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+User={{ agent_user }}
+Group={{ agent_user }}
+WorkingDirectory=/home/{{ agent_user }}/workspace
+Environment=HOME=/home/{{ agent_user }}
+Environment=SHELL=/bin/bash
+Environment=PATH=/home/{{ agent_user }}/.local/bin:/usr/local/bin:/usr/bin:/bin
+# No --bind: mobile pairing needs all interfaces, so UFW (role common) is what keeps the port tailnet-only.
+# No --supervise: Ansible owns the version. --no-pairing keeps pairing secrets out of the journal.
+ExecStart={{ orca_dir }}/bin/orca-ide serve --port {{ orca_port }} --pairing-address {{ orca_tailscale_ip.stdout }} --no-pairing
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
