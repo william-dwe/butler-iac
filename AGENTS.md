@@ -26,6 +26,7 @@ no wiki notes or Butler application code.
 |9router (LLM router)|`manifests/9router/compose.yml`|container `9router`|`http://<tailscale-ip>:20128`|
 |Website (william-portfolio)|`manifests/portfolio/compose.yml`|container `portfolio` (public GHCR image, digest bumped by the site repo's CI)|loopback `:3200` -> Caddy on `PUBLIC_BIND_IP` -> Cloudflare -> `https://williamwibowo.com`|
 |Hivellama hub (local models on other devices)|`manifests/hivellama/`|container `hivellama`; keys in `/home/agentops/data/hivellama`|`http://<tailscale-ip>:11600`, 9router uses `http://hivellama:11600/v1`|
+|Orca server|`ansible/roles/orca/`|systemd `orca-server.service` as `agentops`|`<tailscale-ip>:6768`, paired Orca clients only|
 |Headroom (prompt compression)|`manifests/headroom/compose.yml`|container `headroom`|`http://headroom:8787`, Docker network only|
 
 - The dashboard runs as the `hermes-dashboard` container and owns `:9119`. Restarting it drops open browser and agent sessions. The old per-user systemd units (`hermes-dashboard@<user>`) are retired since the Docker cutover.
