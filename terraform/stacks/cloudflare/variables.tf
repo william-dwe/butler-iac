@@ -33,7 +33,7 @@ variable "account_id" {
 variable "mail_cutover" {
   description = "false: mail is still received by Squarespace forwarding. true: Cloudflare Email Routing receives it."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "mail_routes" {
