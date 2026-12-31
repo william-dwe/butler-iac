@@ -1,0 +1,5 @@
+# Which device serves which model. The hub re-reads this file after each pull; no restart needed.
+# Worker names are the ones given to `add-worker`. A worker downloads what is assigned to it.
+models:
+  qwen3:0.6b:       { type: chat,      workers: [personal-macbook], size_gb: 0.6 }
+  nomic-embed-text: { type: embedding, workers: [personal-macbook], size_gb: 0.3 }

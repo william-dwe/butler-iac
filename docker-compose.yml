@@ -17,3 +17,4 @@ include:
   - manifests/prometheus/compose.yml
   - manifests/grafana/compose.yml
   - manifests/caddy/compose.yml
+  - manifests/hivellama/compose.yml
