@@ -41,6 +41,8 @@ Records stay DNS-only unless they are public: Cloudflare's proxy cannot reach a 
 
 ## Email Routing (receiving mail)
 
+The cutover is done: `mail_cutover` now defaults to `true`. The two stages below record how it was done and how to roll back.
+
 `stacks/cloudflare/email.tf` forwards the domain's aliases to two inboxes; the alias names and inboxes are in `.env`, encrypted, as `MAIL_ROUTES`.
 Sending stays on Gmail SMTP. It replaces Squarespace email forwarding, in two stages.
 
@@ -52,8 +54,9 @@ dotenvx set MAIL_ROUTES '{me@example.com: [name1, name2], other@example.com: [na
 sudo scripts/dotenv-env.sh render && sudo scripts/stack-env.sh
 ```
 
-**Adding or changing an address later:** set `MAIL_ROUTES` again with the full map (`dotenvx get MAIL_ROUTES`
-shows the current one), render as above, then plan and apply. No code changes; commit the updated encrypted `.env`.
+**Adding or changing an address later:** set `MAIL_ROUTES` again with the full map (or edit it on the Butler
+Secrets page, which is write-only; as administrator, `sudo dotenvx get MAIL_ROUTES -f .env -fk ~/.config/butler-iac/dotenvx.keys`
+shows the current one). It syncs to `stack.env` by itself; then plan and apply. No code changes; commit the updated encrypted `.env`.
 A new inbox must click Cloudflare's link before mail can be forwarded to it. Don't put quotes inside the value.
 
 **Stage 1, no effect on mail:** plan and apply. It only adds the two destination addresses. Click the link
