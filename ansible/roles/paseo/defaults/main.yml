@@ -1,3 +1,0 @@
-agent_user: agentops
-admin_user: ubuntu
-runtime_env: "/home/{{ admin_user }}/.config/butler-iac/runtime.env"

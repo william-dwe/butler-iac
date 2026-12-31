@@ -8,7 +8,7 @@ scrape_configs:
     static_configs:
       - targets: ["cadvisor:8080"]
   # HTTP probes through blackbox-exporter, one entry per service. `service` is the friendly name dashboards show.
-  # Only containers on the project network are reachable: Caddy, Paseo (host netns) and 9router/headroom
+  # Only containers on the project network are reachable: Caddy (host netns) and 9router/headroom
   # (app-network) are not, so their availability comes from cAdvisor (container running) instead.
   - job_name: blackbox-http
     metrics_path: /probe
