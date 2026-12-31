@@ -7,7 +7,6 @@ include:
   - manifests/9router/compose.yml
   - manifests/headroom/compose.yml
   - manifests/hermes/compose.yml
-  - manifests/paseo/compose.yml
   - manifests/butler/compose.yml
   - manifests/browser/compose.yml
   - manifests/portfolio/compose.yml

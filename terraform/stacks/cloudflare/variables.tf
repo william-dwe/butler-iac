@@ -23,3 +23,22 @@ variable "public_ip" {
     error_message = "public_ip must be a public IPv4 address (not private, loopback or Tailscale)."
   }
 }
+
+variable "account_id" {
+  description = "Cloudflare account that owns the mail destination addresses. Supplied as TF_VAR_account_id by scripts/terraform.sh."
+  type        = string
+  default     = ""
+}
+
+variable "mail_cutover" {
+  description = "false: mail is still received by Squarespace forwarding. true: Cloudflare Email Routing receives it."
+  type        = bool
+  default     = true
+}
+
+variable "mail_routes" {
+  description = "YAML map of inbox -> alias names. From MAIL_ROUTES in stack.env; never committed."
+  type        = string
+  default     = ""
+  sensitive   = true
+}

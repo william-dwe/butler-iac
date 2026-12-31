@@ -39,6 +39,46 @@ Add a record: edit `stacks/cloudflare/records.tf`, plan, review, apply. Private 
 `*.williamwibowo.com` and points at the Tailscale IP. The website is the exception: the apex and `www` are explicit proxied records (`web_records`) pointing at `PUBLIC_IP`, and the matching Caddy blocks bind `PUBLIC_BIND_IP`. Cloudflare's SSL/TLS mode must be Full or Full (strict) for them, since the proxy connects to Caddy on 443.
 Records stay DNS-only unless they are public: Cloudflare's proxy cannot reach a `100.x` address.
 
+## Email Routing (receiving mail)
+
+The cutover is done: `mail_cutover` now defaults to `true`. The two stages below record how it was done and how to roll back.
+
+`stacks/cloudflare/email.tf` forwards the domain's aliases to two inboxes; the alias names and inboxes are in `.env`, encrypted, as `MAIL_ROUTES`.
+Sending stays on Gmail SMTP. It replaces Squarespace email forwarding, in two stages.
+
+**Before:** give `CLOUDFLARE_TERRAFORM_TOKEN` these extra permissions: Account -> Email Routing Addresses: Edit;
+Zone -> Email Routing Rules: Edit; Zone -> Zone Settings: Edit. Then, as the administrator:
+
+```bash
+dotenvx set MAIL_ROUTES '{me@example.com: [name1, name2], other@example.com: [name3]}' -f .env
+sudo scripts/dotenv-env.sh render && sudo scripts/stack-env.sh
+```
+
+**Adding or changing an address later:** set `MAIL_ROUTES` again with the full map (or edit it on the Butler
+Secrets page, which is write-only; as administrator, `sudo dotenvx get MAIL_ROUTES -f .env -fk ~/.config/butler-iac/dotenvx.keys`
+shows the current one). It syncs to `stack.env` by itself; then plan and apply. No code changes; commit the updated encrypted `.env`.
+A new inbox must click Cloudflare's link before mail can be forwarded to it. Don't put quotes inside the value.
+
+**Stage 1, no effect on mail:** plan and apply. It only adds the two destination addresses. Click the link
+Cloudflare sends to each inbox.
+
+**Stage 2, the cutover:** pick a quiet time.
+
+```bash
+scripts/terraform.sh cloudflare plan -var mail_cutover=true -out=/tmp/cf.plan
+scripts/terraform.sh cloudflare apply /tmp/cf.plan
+```
+
+- If enabling is refused because of existing MX records (error 2008), the old records are being removed in the same
+  run: plan and apply again straight away.
+- Then check the zone has exactly one SPF record, and send a test to every alias from an unrelated account.
+- Once all pass, set `mail_cutover`'s default to `true` (commit it, or a later plan would switch back), and remove the
+  forwarding rules in Squarespace.
+
+**Rollback:** plan and apply with `-var mail_cutover=false`, and check the MX records point to Mailgun again. If
+Cloudflare keeps its records locked, disable Email Routing in the dashboard first. Keep the Squarespace rules until
+you are sure.
+
 ## State backend: Cloudflare R2 (one-time setup)
 
 `stacks/cloudflare` is configured for an R2 bucket (`backend.tf`, S3 API; settings follow Cloudflare's remote-backend

@@ -18,7 +18,7 @@ Interactive version with summary cards: [docs/architecture.html](docs/architectu
 | Butler dashboard + API | `manifests/butler/compose.yml` (GHCR digests); backend joins `app-network` for 9router | Caddy `https://butler.williamwibowo.com` -> host loopback `:3100` (Caddy sets the `Tailscale-User-Login` identity header) |
 | Website (william-portfolio) | Docker container `portfolio` (`manifests/portfolio/compose.yml`, public GHCR image pinned by digest; CI in the site repo bumps it); loopback `:3200`, proxied by Caddy on the NIC address; apex/www records proxied by Cloudflare, UFW admits only Cloudflare ranges | `https://williamwibowo.com` (`www` redirects) |
 | Env editor API | systemd `env-set-api.service` (`scripts/env-set-api.py`, loopback `:8791`, user `ubuntu`); Caddy routes `butler.williamwibowo.com/_env/*` to it; writes via `dotenvx set` (public key only) commits `.env`, then pushes it through `scripts/git-sync.sh --push-env`; GitOps applies it within about a minute. A new key is registered by committing `KEY=` to `.env.example` and a `${KEY}` reference in the compose file: no allowlist edit or manual render | Butler dashboard page (see `docs/butler-env-page.md`) |
-| Paseo | Docker container `paseo` (`manifests/paseo/compose.yml`, host network, daemon on `:6767`); proxied by Caddy (WebSocket works) | `https://paseo.williamwibowo.com` (needs `PASEO_HOSTNAMES`, see below) |
+| Orca server | systemd `orca-server.service` (role `orca`, `init.yml --tags orca`), user `agentops`, port `6768`; UFW keeps it tailnet-only | Orca desktop/mobile apps: `sudo -u agentops -H orca-ide pair --address <tailscale-ip>` |
 | Caddy (reverse proxy) | Docker container (`manifests/caddy/`, host network, custom build with the Cloudflare DNS plugin); one block per service in `manifests/caddy/Caddyfile`, private = bound to the Tailscale IP; DNS from Terraform (`terraform/stacks/cloudflare`; `*.williamwibowo.com` -> Tailscale IP) | `https://<name>.williamwibowo.com` |
 
 ## Quick start (new VPS)
@@ -64,7 +64,7 @@ ansible-playbook -i '<host>,' -u ubuntu playbooks/services.yml
 ansible-playbook -i '<host>,' -u ubuntu playbooks/services.yml --tags butler-deploy
 ```
 
-Add `-K` when sudo needs password. `init.yml` pauses for interactive Tailscale login. `services.yml` prepares hosts for Hermes/Paseo and renders `~/.config/butler-iac/stack.env`; containers (including 9router and Headroom) are started by the `gitops-pull-apply` timer from the root `docker-compose.yml`. `--tags butler-deploy` renders `stack.env` and extracts the Butler CLI. Use `--tags <name>` to run another area.
+Add `-K` when sudo needs password. `init.yml` pauses for interactive Tailscale login. `services.yml` prepares hosts for Hermes and renders `~/.config/butler-iac/stack.env`; containers (including 9router and Headroom) are started by the `gitops-pull-apply` timer from the root `docker-compose.yml`. `--tags butler-deploy` renders `stack.env` and extracts the Butler CLI. Use `--tags <name>` to run another area.
 
 `ansible/inventory.yml` holds environment-specific non-secret values (`admin_user`, `agent_user`, dashboard user, checkout path, repo URL, runtime env path). It also defines `butler_repo_url`, `butler_dir`, `butler_deploy_ref`, `wiki_repo_url`, and `wiki_dir`. Override them in another inventory for a different VPS. `init.yml` orders host prerequisites: `common`, `tailscale`, `hermes`, `devtools`, then `dotenvx`. `services.yml --tags butler-deploy` renders `stack.env` and extracts the Butler CLI for Butler at `butler_deploy_ref`. `main` deploys latest upstream `main`; use a tag or commit for repeatable deployment. `backup.yml` and `restore.yml` own migration orchestration.
 `init.yml` installs `omp` at `/home/<admin_user>/.local/bin/omp` and links it at `/usr/local/bin/omp`.
@@ -76,7 +76,7 @@ Redeploy configured Butler ref:
 ansible-playbook playbooks/services.yml --tags butler-deploy
 ```
 
-Then enable the review timer manually (Hermes itself runs as Compose; start it with `ansible-playbook playbooks/services.yml --tags hermes,paseo`):
+Then enable the review timer manually (Hermes itself runs as Compose; start it with `ansible-playbook playbooks/services.yml --tags hermes`):
 
 ```bash
 systemctl enable --now butler-review-queue.timer
@@ -149,7 +149,7 @@ dotenvx decrypt -f .env -fk ~/.config/butler-iac/dotenvx.keys --stdout
 
 ## Backups
 
-A daily encrypted [restic](https://restic.net) backup of agent state runs from `backup.timer` (03:30, role `backup`, `scripts/backup.sh`, root). It covers `/home/agentops/{.hermes,.paseo,.omp,.pi,workspace,data,services}` minus regenerable bulk (`hermes-agent`, caches, logs, `node_modules`, Paseo models). Live SQLite DBs are snapshotted with the online-backup API first. Control-plane secrets are not included: they re-render from the committed `.env` plus the dotenvx key in Ansible Vault. Retention: 7 daily, 4 weekly, 6 monthly; weekly prune and a 2% integrity check.
+A daily encrypted [restic](https://restic.net) backup of agent state runs from `backup.timer` (03:30, role `backup`, `scripts/backup.sh`, root). It covers `/home/agentops/{.hermes,.omp,.pi,workspace,data,services}` minus regenerable bulk (`hermes-agent`, caches, logs, `node_modules`, models). Live SQLite DBs are snapshotted with the online-backup API first. Control-plane secrets are not included: they re-render from the committed `.env` plus the dotenvx key in Ansible Vault. Retention: 7 daily, 4 weekly, 6 monthly; weekly prune and a 2% integrity check.
 
 - **Repository:** `/home/ubuntu/backups/restic` (local, same disk: protects against mistakes, NOT disk loss). Password: `~/.config/butler-iac/backup.pass` (root 0600). It is installed from Ansible Vault (`vault_backup_password` in `ansible/group_vars/all/vault.yml`, like the dotenvx key) so backups stay readable if the host is lost; if that variable is undefined the role generates a password once on the host and reminds you to add it to the vault. Add it with `cd ansible && ansible-vault edit group_vars/all/vault.yml` (new line `vault_backup_password: "<contents of backup.pass>"`), then re-run `--tags backup`.
 - **Off-box (Google Drive via rclone):** after each local backup, new snapshots are `restic copy`'d to the Drive folder `agent-state` with the same retention (scope `drive.file`: the token only sees files the backup created; Drive trash is disabled so prunes free quota). **First-time login, on the VPS:** `sudo scripts/gdrive-relogin.sh --setup` asks for the OAuth client id/secret (Cloud Console → Credentials; the Drive API must be enabled in that project, the consent screen should be **In production** or tokens expire after 7 days, and a Web-application client must list `http://127.0.0.1:53682/` as a redirect URI), prints a consent link, and takes the address you paste back (it ends on a 'site can't be reached' page; copy it from the address bar). It writes root-only `rclone.conf` + `backup.env`; the next backup initialises the Drive repo. Optionally seed the same values from Ansible Vault (`vault_gdrive_client_id`, `vault_gdrive_client_secret`, `vault_gdrive_token`) so a rebuilt host starts logged in; the role only creates `rclone.conf`, never overwrites the live token.
@@ -202,9 +202,9 @@ else gets docker-group access.
 ### Scope
 Only butler-backend and butler-frontend are pulled from William's private GHCR (the `butler` role runs `docker login ghcr.io` as `ubuntu` from `GHCR_USERNAME` + `GHCR_PULL_TOKEN` in the encrypted `.env`: a classic PAT with only `read:packages`); every
 other image here is a public upstream vendor image (nousresearch/hermes-agent,
-ghcr.io/getpaseo/paseo, prom/*, grafana/grafana, gcr.io/cadvisor/cadvisor).
+prom/*, grafana/grafana, gcr.io/cadvisor/cadvisor).
 
-Services applied by the timer: butler, hermes (incl. hermes-webui), browser, paseo, 9router, headroom, node-exporter, cadvisor, blackbox,
+Services applied by the timer: butler, hermes (incl. hermes-webui), browser, 9router, headroom, node-exporter, cadvisor, blackbox,
 prometheus, grafana (dashboard `Hermes stack` from `manifests/grafana/dashboards/`). Secrets come from `~/.config/butler-iac/stack.env` (`ubuntu 0600`), rendered by
 the `butler` role; the timer fails if it is missing. All services share the project default network
 `butler_default`. One failing service fails `config` for the whole stack.

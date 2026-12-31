@@ -1,0 +1,51 @@
+- name: Create Orca install directory
+  ansible.builtin.file:
+    path: "{{ orca_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Download Orca server archive
+  ansible.builtin.get_url:
+    url: "https://github.com/stablyai/orca/releases/download/v{{ orca_version }}/orca-server-linux-x64.tar.gz"
+    dest: "/opt/orca-server-{{ orca_version }}.tar.gz"
+    checksum: "sha256:{{ orca_sha256 }}"
+    mode: "0644"
+  when: not ansible_check_mode
+
+- name: Extract Orca server
+  ansible.builtin.unarchive:
+    src: "/opt/orca-server-{{ orca_version }}.tar.gz"
+    dest: "{{ orca_dir }}"
+    remote_src: true
+    extra_opts: [--strip-components=1]
+    creates: "{{ orca_dir }}/bin/orca-ide"
+  when: not ansible_check_mode
+
+# Named orca-ide on Linux: bare `orca` is GNOME's screen reader.
+- name: Link Orca CLI
+  ansible.builtin.file:
+    src: "{{ orca_dir }}/bin/orca-ide"
+    dest: /usr/local/bin/orca-ide
+    state: link
+  when: not ansible_check_mode
+
+- name: Read Tailscale IPv4 address
+  ansible.builtin.command: tailscale ip -4
+  register: orca_tailscale_ip
+  changed_when: false
+  check_mode: false
+
+- name: Install Orca server unit
+  ansible.builtin.template:
+    src: orca-server.service.j2
+    dest: /etc/systemd/system/orca-server.service
+    mode: "0644"
+  notify: Restart Orca server
+
+- name: Enable and start Orca server
+  ansible.builtin.systemd_service:
+    name: orca-server
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: not ansible_check_mode
