@@ -1,0 +1,9 @@
+# Host setup only; the container comes from the root compose (manifests/hivellama).
+# The hub runs as uid 1000 and keeps its keys here, so the directory is closed to everyone else.
+- name: Create Hivellama hub data directory
+  ansible.builtin.file:
+    path: "{{ hivellama_data_dir }}"
+    state: directory
+    owner: "1000"
+    group: "1000"
+    mode: "0700"

@@ -136,7 +136,11 @@ services:
       timeout: 5s
       retries: 3
       start_period: 60s
-    networks: [default, hermes-api]
+    networks:
+      default:
+      hermes-api:
+        # Fixed: with a free choice it can take the gateway's .2, and then the gateway cannot start.
+        ipv4_address: 172.30.60.3
 
 volumes:
   hermes-agent-src:

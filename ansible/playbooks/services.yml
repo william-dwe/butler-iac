@@ -13,6 +13,9 @@
       tags: [hermes, never]
     - role: paseo
       tags: [paseo, never]
+    # Data directory for the local-model hub (container comes from the root compose).
+    - role: hivellama
+      tags: [hivellama]
     # Daily encrypted restic backup of /home/agentops state (scripts/backup.sh).
     - role: backup
       tags: [backup]

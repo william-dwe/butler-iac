@@ -19,7 +19,7 @@
     - name: Check 9router data directories
       ansible.builtin.stat:
         path: "{{ item }}"
-      loop: "{{ router_data_dirs }}"
+      loop: "{{ router_data_dirs + [hivellama_data_dir] }}"
       register: data_state
     - name: Stop and archive state
       block:

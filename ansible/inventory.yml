@@ -6,6 +6,8 @@ all:
     dashboard_user: agentops
     infra_repo_url: https://github.com/william-dwe/butler-iac.git
     infra_dir: "/home/{{ admin_user }}/services/butler-iac"
+    # Hivellama hub keys (worker, client, admin). Migrated by backup.yml/restore.yml.
+    hivellama_data_dir: "/home/{{ agent_user }}/data/hivellama"
     # Compose bind-mount root holding ./data/9router.
     router_data_dirs:
       - "{{ infra_dir }}/data"

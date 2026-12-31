@@ -18,3 +18,4 @@ include:
   - manifests/grafana/compose.yml
   - manifests/caddy/compose.yml
   - manifests/hivestash/compose.yml
+  - manifests/hivellama/compose.yml

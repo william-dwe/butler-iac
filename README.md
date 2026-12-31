@@ -209,5 +209,24 @@ prometheus, grafana (dashboard `Hermes stack` from `manifests/grafana/dashboards
 the `butler` role; the timer fails if it is missing. All services share the project default network
 `butler_default`. One failing service fails `config` for the whole stack.
 
+### Hivellama (local models on other devices)
+
+The hub from [william-dwe/hivellama](https://github.com/william-dwe/hivellama) runs as container `hivellama`, built from a pinned commit.
+Assign models in `manifests/hivellama/hive.yaml` and commit. Keys live in `/home/agentops/data/hivellama` (in the daily backup and `backup.yml`).
+On a new host, run `ansible-playbook playbooks/services.yml --tags hivellama` before the timer starts the stack.
+
+```bash
+docker exec hivellama /hive hub add-worker <name>   # prints that worker's key, once
+docker exec hivellama /hive hub client-key          # for the 9router provider, base URL http://hivellama:11600/v1
+docker exec hivellama /hive hub admin-key           # password for http://<tailscale-ip>:11600/status
+```
+
+On a Mac worker, with Tailscale up (both commands ask for the worker key):
+
+```bash
+curl -fu <name> http://<tailscale-ip>:11600/hive/download/darwin-arm64 -o hive && chmod +x hive
+./hive worker up --hub http://<tailscale-ip>:11600 --name <name>
+```
+
 ### Architecture diagram
 `docs/architecture.{svg,html}` are maintained by Hermes and may lag behind this README. Current layout: one root `docker-compose.yml` including every `manifests/<service>/compose.yml`, all services on the shared `butler_default` network (Headroom still has no host port), secrets from `~/.config/butler-iac/stack.env`.
