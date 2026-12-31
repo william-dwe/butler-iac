@@ -14,7 +14,7 @@ trap 'rm -f "$tmp"' EXIT
 # Static list = keys used outside compose (terraform.sh, env-set-api, butler.sh). Compose-referenced keys are added automatically, so
 # a new ${VAR} in a manifest needs no edit here.
 extra=$("$(dirname "$0")/compose-vars.sh" | paste -sd'|' -)
-{ grep -E "^(BUTLER_[A-Z0-9_]+|API_SERVER_KEY|HERMES_WEBUI_PASSWORD|BROWSER_PASSWORD|TAILSCALE_IP|NINEROUTER_[A-Z0-9_]+|PUBLIC_[A-Z0-9_]+|CLOUDFLARE_[A-Z0-9_]+|R2_[A-Z0-9_]+|MAIL_[A-Z0-9_]+${extra:+|$extra})=" "$runtime" || true
+{ grep -E "^(BUTLER_[A-Z0-9_]+|API_SERVER_KEY|GEMINI_API_KEY|HERMES_WEBUI_PASSWORD|BROWSER_PASSWORD|TAILSCALE_IP|NINEROUTER_[A-Z0-9_]+|PUBLIC_[A-Z0-9_]+|CLOUDFLARE_[A-Z0-9_]+|R2_[A-Z0-9_]+|MAIL_[A-Z0-9_]+${extra:+|$extra})=" "$runtime" || true
   printf 'WIKI_DIR=%s\nBUTLER_DIR=%s\n' "$WIKI_DIR" "$BUTLER_DIR"; } >"$tmp"
 # A quote inside a double-quoted value makes Compose reject the whole file, which would break every deployment.
 if grep -qE '^MAIL_ROUTES=.+".+' "$tmp"; then
