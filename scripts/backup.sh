@@ -26,7 +26,7 @@ trap 'rm -rf "$stage"' EXIT
 python3 - "$home" "$stage" <<'PY'
 import os, sqlite3, sys
 home, stage = sys.argv[1:3]
-roots = [".hermes", ".paseo", ".omp", ".pi", "workspace", "data", "services"]
+roots = [".hermes", ".omp", ".pi", "workspace", "data", "services"]
 skip = {"hermes-agent", "cache", "logs", "node_modules", "models"}
 done, failed = [], []
 for r in roots:
@@ -59,9 +59,9 @@ PY
 
 restic backup --tag "$tag" --host vps --one-file-system --exclude-file "$stage/.excluded" \
   --exclude "$home/.hermes/hermes-agent" --exclude "$home/.hermes/cache" --exclude "$home/.hermes/logs" \
-  --exclude "$home/.hermes/models_dev_cache.json" --exclude "$home/.paseo/models" --exclude "$home/.paseo/*.log" \
+  --exclude "$home/.hermes/models_dev_cache.json" \
   --exclude '**/node_modules' --exclude "$stage/.excluded" \
-  "$home/.hermes" "$home/.paseo" "$home/.omp" "$home/.pi" "$home/workspace" "$home/data" "$home/services" "$stage"
+  "$home/.hermes" "$home/.omp" "$home/.pi" "$home/workspace" "$home/data" "$home/services" "$stage"
 
 # Retention; prune and a light integrity check once a week.
 forget=(forget --tag "$tag" --keep-daily 7 --keep-weekly 4 --keep-monthly 6)

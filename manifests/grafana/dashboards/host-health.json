@@ -714,7 +714,7 @@
       "type": "state-timeline",
       "id": 12,
       "title": "Containers running",
-      "description": "1 = cAdvisor saw the container in the last 60 s. A gap means the container was stopped or removed. Covers services the probes cannot reach (Caddy, Paseo, 9router, headroom, gateway). The one-shot init container hermes-agent-src is excluded.",
+      "description": "1 = cAdvisor saw the container in the last 60 s. A gap means the container was stopped or removed. Covers services the probes cannot reach (Caddy, 9router, headroom, gateway). The one-shot init container hermes-agent-src is excluded.",
       "datasource": {
         "type": "prometheus",
         "uid": "${ds}"
