@@ -1,0 +1,50 @@
+# Keeps the disk from filling up: weekly Docker cleanup (scripts/docker-cleanup.sh) and size limits for system logs.
+- name: Link Docker cleanup units
+  ansible.builtin.file:
+    src: "{{ infra_dir }}/systemd/{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    state: link
+    force: true
+  loop:
+    - docker-cleanup.service
+    - docker-cleanup-notify.service
+    - docker-cleanup.timer
+  register: cleanup_units
+
+- name: Enable Docker cleanup timer
+  ansible.builtin.systemd:
+    name: docker-cleanup.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ cleanup_units.changed }}"
+  when: not ansible_check_mode
+
+- name: Create journald drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# About three days at the current rate. rsyslog keeps the same messages for five weeks in /var/log/syslog*.
+- name: Limit the journal to 200 MB
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/50-size.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (roles/cleanup).
+      [Journal]
+      SystemMaxUse=200M
+  notify: Restart journald
+
+# Failed SSH logins. The packaged rule rotates monthly whatever the size, and one month reached 94 MB.
+# syslog and auth.log already rotate weekly with compression, so they stay as packaged.
+- name: Rotate btmp early when it reaches 25 MB
+  ansible.builtin.lineinfile:
+    path: /etc/logrotate.d/btmp
+    insertafter: '^/var/log/btmp \{'
+    regexp: '^\s*maxsize\s'
+    line: "    maxsize 25M"

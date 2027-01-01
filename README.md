@@ -89,6 +89,7 @@ systemctl enable --now butler-review-queue.timer
 | `scripts/hermes-sudo.sh on\|off\|status` | Manage Hermes passwordless sudo grant. |
 | `scripts/butler.sh restart\|down\|status\|logs` | Scoped Butler Compose control. Deploy through `ansible-playbook playbooks/services.yml --tags butler-deploy`. |
 | `scripts/dotenv-env.sh render\|status` | Decrypt committed `.env` into `~/.config/butler-iac/runtime.env`, or report setup status without values. |
+| `scripts/docker-cleanup.sh --dry-run` | Shows what the weekly Docker cleanup would remove. See [Disk cleanup](#disk-cleanup). |
 | `scripts/browser-watchdog.sh` | Closes Chrome tabs whose renderer stopped answering (`BROWSER_WATCHDOG_DRY=1` only reports) and alerts through Hermes. Run by `browser-watchdog.timer` every 10 min. |
 | `scripts/gh-secrets-sync.sh [--dry-run] [owner/repo ...]` | Push `vault_butler_iac_app_id/key` from Ansible Vault to the repo's `BUTLER_IAC_APP_ID/KEY` Actions secrets (needed by the `bump` job). Run as `ubuntu`. |
 
@@ -164,6 +165,54 @@ sudo -E restic snapshots
 sudo -E restic restore latest --target /var/tmp/restore --include /home/agentops/data
 # SQLite DBs are in the same snapshot under /var/tmp/agent-backup-stage/home/agentops/...; copy those over the live paths.
 ```
+
+## Disk cleanup
+
+`docker-cleanup.timer` (Saturday 12:00, role `cleanup`, `scripts/docker-cleanup.sh`, user `ubuntu`) removes build cache not used for 7 days, untagged images, and images that no container uses and that arrived here more than 14 days ago. It never touches containers, volumes or networks.
+
+- **Kept for a rollback:** for each service built by us (`butler-iac/*`, `ghcr.io/william-dwe/*`) the version before the one in use. After a rollback that can mean two or three images. Images named in `manifests/` and images it cannot read also stay. The header of the script has the exact rules.
+- **Hivestash has no rollback image** until its image is tagged by commit. Its manifest reuses the tag `:local`, and Docker drops the old build as soon as the tag moves, before any cleanup. See [Hivestash image tags](#hivestash-image-tags).
+- **Lock:** `flock` on the checkout's `.git` directory. `gitops-pull-apply.sh` holds it shared and retries a minute later if the cleanup is running. If deploys are skipped like that for 2 hours, one run fails, which sends the GitOps alert. If the lock itself is broken, it deploys without it. The cleanup holds the lock exclusively. Anything else that builds, pulls or recreates containers should take it shared: `flock -s ~/services/butler-iac/.git <command>`. Backups are kept apart by systemd instead: the cleanup waits for a running `backup.service`, and `Before=backup.service` makes a backup that comes due wait for the cleanup. Running `backup.sh` or `docker-cleanup.sh` by hand skips that, so start the units.
+- **Logs:** the same role limits the journal to 200 MB (`/etc/systemd/journald.conf.d/50-size.conf`) and rotates `btmp` early at 25 MB.
+- **Install:** `cd ansible && ansible-playbook playbooks/services.yml --tags cleanup`. This restarts `systemd-journald` once and nothing else.
+- **Look first, run now, read the log:** `scripts/docker-cleanup.sh --dry-run`; `sudo systemctl start docker-cleanup.service`; `journalctl -u docker-cleanup.service`. A failure alerts through `docker-cleanup-notify.service`.
+- **Undo** (before reverting the commit, because the units are links into this checkout):
+
+```bash
+sudo systemctl disable --now docker-cleanup.timer
+sudo rm -f /etc/systemd/system/docker-cleanup{.service,.timer,-notify.service} /etc/systemd/journald.conf.d/50-size.conf
+sudo sed -i '/maxsize 25M/d' /etc/logrotate.d/btmp
+sudo systemctl daemon-reload && sudo systemctl restart systemd-journald
+```
+
+Removed images and old journal entries do not come back; images are pulled or built again when needed.
+
+### Known limits
+
+- **These do not take the lock:** the `butler-deploy`, `backup.yml` and `restore.yml` playbooks and `scripts/butler.sh restart`. Don't run them, or a build by hand, during a cleanup. Images are removed by name, so a tag that moves between listing and removal can cost the new image, unless a container uses it.
+- **These are not recognised as in use** and can be removed after 14 days if no container uses them: a manifest image written with `docker.io/` or without a tag, an image named only in the root `docker-compose.yml` or in a `compose.yaml`, and an image used only as a `type: image` mount. The repo has none of these today.
+- **hivellama, hivestash and caddy use `pull_policy: build`,** so going back to an old commit runs the build again even when the old image is still here.
+
+### Hivestash image tags
+
+Make this change in `manifests/hivestash/compose.yml` together with the next hivestash version, because it recreates the hivestash containers. `<commit>` is the full new commit and `<short>` its first 12 characters. From then on, change all four places for every new version.
+
+```diff
+-# Built from the public repository at a pinned commit; bump all three hashes together.
++# Built from the public repository at a pinned commit; set the new commit in both `build` lines and both `image` lines.
+ x-hivestash: &hivestash
+-  image: butler-iac/hivestash:local
+-  build: https://github.com/william-dwe/hivestash.git#99c668d17a3514775c642722a2aec5db44f3aebf
++  image: butler-iac/hivestash:<short>
++  build: https://github.com/william-dwe/hivestash.git#<commit>
+@@ hivestash-web
+-    image: butler-iac/hivestash-web:local
+-    build: https://github.com/william-dwe/hivestash.git#99c668d17a3514775c642722a2aec5db44f3aebf:web
++    image: butler-iac/hivestash-web:<short>
++    build: https://github.com/william-dwe/hivestash.git#<commit>:web
+```
+
+The build that runs now keeps its `:local` tag and becomes the first rollback image.
 
 ## Security
 

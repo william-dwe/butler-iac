@@ -17,3 +17,6 @@
     # Daily encrypted restic backup of /home/agentops state (scripts/backup.sh).
     - role: backup
       tags: [backup]
+    # Weekly removal of old Docker images and build cache, plus size limits for the journal and btmp.
+    - role: cleanup
+      tags: [cleanup]
