@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
 # Telegram alert when backup.service fails (backup.service has OnFailure=backup-notify.service). Runs as root.
-# Sends through Hermes' own platform credentials with `hermes send` (no LLM involved, so it still works when the
-# model is down). If the failure looks like a Google Drive login problem, the message includes the OAuth relogin
+# Sends through telegram-send.sh (no LLM involved, so it still works when the model is down).
+# If the failure looks like a Google Drive login problem, the message includes the OAuth relogin
 # link and the exact command to finish it (scripts/gdrive-relogin.sh).
 set -euo pipefail
 
 cfg=${BUTLER_IAC_CONFIG:-/home/ubuntu/.config/butler-iac}
 infra=${INFRA_DIR:-/home/ubuntu/services/butler-iac}
-profile=${HERMES_PROFILE:-orchestrator}
-target=${HERMES_TARGET:-telegram}
-container=${HERMES_CONTAINER:-hermes-gateway}
 subject=${BACKUP_NOTIFY_SUBJECT:-[backup FAILED] $(hostname)}
 log=${BACKUP_NOTIFY_LOG:-$(journalctl -u backup.service -n 80 --no-pager -o cat 2>/dev/null || true)}
 
@@ -40,5 +37,5 @@ fi
 
 msg=$(printf '%s' "$msg" | head -c 3800)
 [ -z "${BACKUP_NOTIFY_DRY:-}" ] || { printf 'SUBJECT: %s\n%s\n' "$subject" "$msg"; exit 0; }
-printf '%s\n' "$msg" | docker exec -i -u hermes "$container" hermes -p "$profile" send --to "$target" -s "$subject" -f - >/dev/null
-echo "alert sent via hermes ($profile -> $target)"
+printf '%s\n' "$msg" | "$(dirname "$0")/telegram-send.sh" "$subject"
+echo "alert sent"
