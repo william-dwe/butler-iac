@@ -4,6 +4,8 @@ Shared VPS infrastructure for a personal agent team: Hermes Agent dashboard,
 Butler orchestrator, 9router LLM router, and Headroom compression sidecar. This repo holds infra only:
 no wiki notes or Butler application code.
 
+**Hermes is stopped** (`replicas: 0` in `manifests/hermes/compose.yml`). Don't start it or remove its data; see README "Hermes is stopped".
+
 ## Ownership and boundaries
 
 |Path|Owner|Who writes it|

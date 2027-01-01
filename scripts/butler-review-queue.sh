@@ -9,6 +9,13 @@ prompt=$root/scripts/butler-review-queue.prompt.md
 token_file=/opt/data/profiles/librarian/secrets/butler-librarian.token # container path
 base=http://backend:8765/api/librarian/review-packets
 
+# Hermes switched off in the repo: nothing can run the librarian, so stop here without failing. A gateway that is
+# down while it is not switched off still fails, which alerts.
+if grep -qE '^  deploy: &hermes-off \{ replicas: 0 \}' "$root/manifests/hermes/compose.yml"; then
+  echo "Hermes is switched off; queued review packets are left waiting"
+  exit 0
+fi
+
 # Lock lives with the control plane (ubuntu), not in the agents' data dir.
 mkdir -p "$HOME/.cache"
 exec 9>"$HOME/.cache/butler-review-queue.lock"

@@ -6,6 +6,15 @@ VPS infrastructure for Hermes Agent dashboard, Butler dashboard and API, 9router
 
 Interactive version with summary cards: [docs/architecture.html](docs/architecture.html). Ownership and agent rules live in [AGENTS.md](AGENTS.md).
 
+## Hermes is stopped
+
+The four Hermes services have `replicas: 0` in `manifests/hermes/compose.yml`, so GitOps removes their containers and does not start them. `~/.hermes`, the volumes, the images, the `.env` keys and the backup are kept. The rest of this file still describes Hermes as running.
+
+- **Gone for now:** the dashboard (`hermes.` answers 502), WebUI and Hermex (`chat.` answers 502), chat with the agents over Telegram and Lark, and the librarian. Butler review decisions stay "Queued — not delivered".
+- **Review queue:** the timer still runs and the script exits at once. The Hermes probes in Grafana are red; nothing alerts on them.
+- **Alerts:** Telegram Bot API only. The Hermes fallback cannot work, so a message whose Bot API call fails is logged as `NOT delivered`. The disk/memory alert is retried every 5 minutes and a GitOps failure alerts again on the next failed run. A backup, Docker cleanup, browser watchdog, task reminder or deploy success message is lost.
+- **Start it again:** revert the commit that added this section.
+
 ## Components
 
 | Component | Runs as / network | Reach it at |
