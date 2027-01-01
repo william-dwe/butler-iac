@@ -171,7 +171,7 @@ sudo -E restic restore latest --target /var/tmp/restore --include /home/agentops
 `docker-cleanup.timer` (Saturday 12:00, role `cleanup`, `scripts/docker-cleanup.sh`, user `ubuntu`) removes build cache not used for 48 hours (also entries shared with images; the images stay), untagged images, and images that no container uses and that arrived here more than 14 days ago. It never touches containers, volumes or networks. Each run also logs how much disk each step (image removal, cache prune) freed. If the connection to Docker drops during the cache prune, the run waits a minute, checks whether anything old is left, and tries at most twice more.
 
 - **Kept for a rollback:** for each service built by us (`butler-iac/*`, `ghcr.io/william-dwe/*`) the version before the one in use. After a rollback that can mean two or three images. Images named in `manifests/` and images it cannot read also stay. The header of the script has the exact rules.
-- **Hivestash has no rollback image** until its image is tagged by commit. Its manifest reuses the tag `:local`, and Docker drops the old build as soon as the tag moves, before any cleanup. See [Hivestash image tags](#hivestash-image-tags).
+- **Hivestash images are tagged by commit,** so the version before stays. See [Hivestash image tags](#hivestash-image-tags).
 - **Lock:** `flock` on the checkout's `.git` directory. `gitops-pull-apply.sh` holds it shared and retries a minute later if the cleanup is running. If deploys are skipped like that for 2 hours, one run fails, which sends the GitOps alert. If the lock itself is broken, it deploys without it. The cleanup holds the lock exclusively. Anything else that builds, pulls or recreates containers should take it shared: `flock -s ~/services/butler-iac/.git <command>`. Backups are kept apart by systemd instead: the cleanup waits for a running `backup.service`, and `Before=backup.service` makes a backup that comes due wait for the cleanup. Running `backup.sh` or `docker-cleanup.sh` by hand skips that, so start the units.
 - **Logs:** the same role limits the journal to 200 MB (`/etc/systemd/journald.conf.d/50-size.conf`) and rotates `btmp` early at 25 MB.
 - **Install:** `cd ansible && ansible-playbook playbooks/services.yml --tags cleanup`. This restarts `systemd-journald` once and nothing else.
@@ -195,24 +195,7 @@ Removed images and old journal entries do not come back; images are pulled or bu
 
 ### Hivestash image tags
 
-Make this change in `manifests/hivestash/compose.yml` together with the next hivestash version, because it recreates the hivestash containers. `<commit>` is the full new commit and `<short>` its first 12 characters. From then on, change all four places for every new version.
-
-```diff
--# Built from the public repository at a pinned commit; bump all three hashes together.
-+# Built from the public repository at a pinned commit; set the new commit in both `build` lines and both `image` lines.
- x-hivestash: &hivestash
--  image: butler-iac/hivestash:local
--  build: https://github.com/william-dwe/hivestash.git#99c668d17a3514775c642722a2aec5db44f3aebf
-+  image: butler-iac/hivestash:<short>
-+  build: https://github.com/william-dwe/hivestash.git#<commit>
-@@ hivestash-web
--    image: butler-iac/hivestash-web:local
--    build: https://github.com/william-dwe/hivestash.git#99c668d17a3514775c642722a2aec5db44f3aebf:web
-+    image: butler-iac/hivestash-web:<short>
-+    build: https://github.com/william-dwe/hivestash.git#<commit>:web
-```
-
-The build that runs now keeps its `:local` tag and becomes the first rollback image.
+`manifests/hivestash/compose.yml` tags both images with the first 12 characters of the pinned commit, so a new version does not take over the tag of the one before. For every new version, set the full commit in both `build` lines and the short one in both `image` lines. The first such deploy leaves the build from `99c668d` under the tag `:local`.
 
 ## Security
 
