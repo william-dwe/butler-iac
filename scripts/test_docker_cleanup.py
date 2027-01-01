@@ -14,6 +14,8 @@ t = pathlib.Path(os.environ["FAKE"]); a = sys.argv[1:]
 with open(t / "calls", "a") as f: f.write(json.dumps(a) + "\n")
 s = json.loads((t / "state.json").read_text()); c = a[:2]
 if os.environ.get("FAKE_FAIL") == " ".join(c): sys.exit("fake failure")
+def grow(size):
+    f = t / "avail"; f.write_text(str(int(f.read_text()) + size))
 if a[0] == "ps": [print(x["Id"]) for x in s["containers"]]
 elif c == ["image", "ls"]: [print(x["Id"]) for x in s["images"]]
 elif c == ["image", "inspect"]: print(json.dumps([x for x in s["images"] if x["Id"] in a[2:]]))
@@ -33,11 +35,35 @@ elif c == ["image", "rm"]:
         else: gone = {ref}
         if gone == names(img):
             if any(c["Image"] == img["Id"] for c in s["containers"]): print("conflict: in use:", ref, file=sys.stderr); bad = 1; continue
-            s["images"].remove(img)
+            s["images"].remove(img); grow(img["Size"])
         for k in ("RepoTags", "RepoDigests"): img[k] = [n for n in img[k] if n not in gone]
     (t / "state.json").write_text(json.dumps(s)); sys.exit(bad)
-elif c == ["builder", "prune"]: print("Total: 0B")
+elif c == ["builder", "prune"]:
+    n = sum(json.loads(x)[:2] == c for x in (t / "calls").read_text().splitlines())
+    dropped = n <= int(os.environ.get("FAKE_DROPS", "0"))
+    # A dropped connection says nothing about the daemon: it may have finished the prune all the same.
+    if not dropped or os.environ.get("FAKE_DROP_FINISHES"):
+        s["cache"] = []; (t / "state.json").write_text(json.dumps(s)); grow(3 * 2**30)
+    if dropped:
+        sys.exit("ERROR: failed to call prune: rpc error: code = Unavailable desc = rpc error: code = Unavailable desc = "
+                 "write unix @->/run/docker.sock: use of closed network connection")
+    print("Total: 0B")
 else: print("unexpected docker call", a, file=sys.stderr); sys.exit(99)
+"""
+# GNU df as far as the script may use it: 1K blocks unless -B1 or -h, only the columns asked for, any kind of source.
+FAKE_DF = r"""#!/usr/bin/env python3
+import os, pathlib, sys
+a = sys.argv[1:]
+avail, size = int((pathlib.Path(os.environ["FAKE"]) / "avail").read_text()), 80 * 2**30
+used = size - avail
+def show(n):
+    if "-h" in a: return f"{n / 2**30:.1f}G"
+    return str(n if "-B1" in a else n // 1024)
+unit = "Size" if "-h" in a else "1B-blocks" if "-B1" in a else "1K-blocks"
+cols = {"source": ("Filesystem", os.environ.get("FAKE_SOURCE", "/dev/vda2")), "size": (unit, show(size)), "used": ("Used", show(used)),
+        "avail": ("Avail", show(avail)), "pcent": ("Use%", f"{round(100 * used / size)}%"), "target": ("Mounted on", "/")}
+asked = next((x.split("=", 1)[1].split(",") for x in a if x.startswith("--output=")), ["source", "size", "used", "avail", "pcent", "target"])
+for row in (0, 1): print(" ".join(cols[c][row].rjust(11) for c in asked))
 """
 READ_ONLY = [["ps"], ["image", "ls"], ["image", "inspect"], ["container", "inspect"], ["system", "df"]]
 
@@ -59,6 +85,12 @@ def container(image_id, ref, running=True):
     return {"Id": "c-" + image_id, "Image": "sha256:" + image_id, "Config": {"Image": ref}, "State": {"Running": running}}
 
 
+def entry(name, size, used, **kw):  # one record as "system df -v --format json" prints it
+    r = {"ID": name, "Parent": "", "Size": size, "LastUsedSince": used, "InUse": "false", "Shared": "false", "CacheType": "regular", **kw}
+    r["ID"] += "*" if r["InUse"] == "true" else ""
+    return r
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
@@ -66,6 +98,8 @@ class Base(unittest.TestCase):
         self.repo = self.t / "repo"
         for d in ("bin", "repo/.git", "repo/manifests/x"): (self.t / d).mkdir(parents=True)
         self.tool("docker", FAKE_DOCKER)
+        self.tool("df", FAKE_DF)
+        self.tool("sleep", '#!/bin/sh\necho "$1" >>"$FAKE/sleeps"\n')
         self.tool("systemctl", '#!/bin/sh\necho "${FAKE_BACKUP:-inactive}"\n')
         self.env = {**os.environ, "PATH": f"{self.t}/bin:{os.environ['PATH']}", "FAKE": str(self.t), "GITOPS_REPO": str(self.repo),
                     "CLEANUP_WAIT": "0", "CLEANUP_POLL": "1"}
@@ -80,6 +114,7 @@ class Base(unittest.TestCase):
 
     def run_it(self, *args, **env):
         (self.t / "calls").write_text("")
+        (self.t / "avail").write_text(str(8 * 2**30))
         (self.t / "state.json").write_text(json.dumps({"images": self.images, "containers": self.containers, "cache": self.cache}))
         r = subprocess.run([str(SCRIPT), *args], env={**self.env, **env}, capture_output=True, text=True, timeout=60)
         self.calls = [json.loads(x) for x in (self.t / "calls").read_text().splitlines()]
@@ -223,7 +258,7 @@ class SafetyTest(Base):
     def test_only_images_and_build_cache_are_ever_changed(self):
         self.assertEqual(self.run_it().returncode, 0)
         self.assertEqual(self.changes(), [["image", "rm", "vendor/a:1"], ["image", "rm", "vendor/b:1"],
-                                          ["builder", "prune", "--force", "--filter", "until=168h"]])
+                                          ["builder", "prune", "--force", "--all", "--filter", "until=48h"]])
 
     def test_script_text_has_no_other_docker_command(self):
         code = "\n".join(l for l in SCRIPT.read_text().splitlines() if not l.lstrip().startswith("#"))
@@ -233,16 +268,75 @@ class SafetyTest(Base):
             self.assertNotIn(word, code)
 
     def test_dry_run_changes_nothing_and_says_how_much(self):
-        self.cache = [{"Size": "1.5GB", "LastUsedSince": "3 weeks ago", "InUse": "false", "Shared": "false", "CacheType": "regular"},
-                      {"Size": "500MB", "LastUsedSince": "7 days ago", "InUse": "false", "Shared": "false", "CacheType": "regular"},
-                      {"Size": "9GB", "LastUsedSince": "6 days ago", "InUse": "false", "Shared": "false", "CacheType": "regular"},
-                      {"Size": "9GB", "LastUsedSince": "2 months ago", "InUse": "false", "Shared": "true", "CacheType": "regular"}]
+        self.cache = [entry("a", "1.5GB", "3 weeks ago"), entry("b", "500MB", "2 days ago"), entry("c", "9GB", "47 hours ago"),
+                      entry("d", "4GB", "About an hour ago")]
         r = self.run_it("--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.changes(), [])
         self.assertIn("vendor/a:1", r.stdout)
         self.assertIn("2 images, up to 0.20 GB", r.stdout)
-        self.assertIn("2 build cache records, up to 2.00 GB", r.stdout)
+        self.assertIn("2 build cache entries not used for 48 hours, up to 2.00 GB", r.stdout)
+
+    def count(self):
+        return re.search(r"(\d+) build cache entries .* up to ([\d.]+) GB", self.run_it("--dry-run").stdout).groups()
+
+    def test_dry_run_counts_shared_internal_and_never_used_entries(self):  # prune --all removes them too
+        self.cache = [entry("a", "1GB", "3 days ago", Shared="true"), entry("b", "1GB", "3 days ago", CacheType="internal"),
+                      entry("c", "1GB", "3 days ago", CacheType="frontend"), entry("d", "1GB", ""), entry("e", "1e+03MB", "2 months ago")]
+        self.assertEqual(self.count(), ("5", "5.00"))
+
+    def test_dry_run_leaves_out_entries_in_use_and_every_parent_of_a_kept_one(self):
+        self.cache = [entry("root", "1GB", "3 weeks ago"), entry("mid", "1GB", "3 weeks ago", Parent="root"),
+                      entry("new", "1GB", "5 hours ago", Parent="mid"), entry("busy", "1GB", "3 weeks ago", InUse="true", Parent="base"),
+                      entry("base", "1GB", "3 weeks ago"), entry("left", "1GB", "3 weeks ago"),
+                      entry("merged", "1GB", "3 weeks ago", Parent="left, right"), entry("right", "1GB", "1 day ago")]
+        self.assertEqual(self.count(), ("2", "2.00"))  # left and merged
+
+    def test_each_removal_step_logs_what_it_freed(self):
+        out = self.run_it().stdout
+        self.assertIn("images: freed 191MiB (2 images removed)\n", out)
+        self.assertIn("build cache: freed 3.0GiB\n", out)
+        self.assertLess(out.index("images: freed"), out.index("build cache: freed"))
+
+    def test_freed_space_does_not_depend_on_the_name_of_the_filesystem(self):
+        r = self.run_it(FAKE_SOURCE="overlay")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("build cache: freed 3.0GiB\n", r.stdout)
+
+    def test_failed_removal_is_not_counted_as_removed(self):
+        self.assertIn("images: freed 95MiB (1 images removed)\n", self.run_it(FAKE_RM_FAIL="vendor/a:1").stdout)
+
+    def prunes(self): return sum(c[:2] == ["builder", "prune"] for c in self.calls)
+
+    def waits(self):
+        f = self.t / "sleeps"; return f.read_text().split() if f.exists() else []
+
+    def test_dropped_connection_is_waited_out_and_tried_again(self):
+        self.cache = [entry("a", "1GB", "3 weeks ago")]
+        r = self.run_it(FAKE_DROPS="2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.prunes(), self.waits()), (3, ["60", "60"]))
+        self.assertIn("use of closed network connection", r.stderr)
+        self.assertIn("build cache: freed 3.0GiB\n", r.stdout)
+
+    def test_dropped_connection_three_times_fails_the_run(self):
+        self.cache = [entry("a", "1GB", "3 weeks ago")]
+        r = self.run_it(FAKE_DROPS="9")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.prunes(), 3)
+        self.assertIn("free after:", r.stdout)
+
+    def test_prune_that_finished_in_the_background_is_not_repeated(self):
+        self.cache = [entry("a", "1GB", "3 weeks ago")]
+        r = self.run_it(FAKE_DROPS="9", FAKE_DROP_FINISHES="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.prunes(), self.waits()), (1, ["60"]))
+        self.assertIn("finished", r.stdout)
+
+    def test_unreadable_cache_after_a_drop_still_retries(self):
+        r = self.run_it(FAKE_DROPS="1", FAKE_FAIL="system df")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.prunes(), 2)
 
     def test_free_space_is_logged_before_and_after(self):
         out = self.run_it().stdout
@@ -272,6 +366,7 @@ class SafetyTest(Base):
     def test_failed_cache_prune_fails_the_run(self):
         r = self.run_it(FAKE_FAIL="builder prune")
         self.assertEqual(r.returncode, 1)
+        self.assertEqual((self.prunes(), self.waits()), (1, []))  # only a dropped connection is worth another try
         self.assertIn("free after:", r.stdout)
 
     def test_broken_flock_is_not_reported_as_a_deploy(self):

@@ -2,7 +2,7 @@
 # Weekly Docker cleanup (docker-cleanup.timer, runs as ubuntu). Removes only images and build cache, never containers, volumes or networks.
 #   scripts/docker-cleanup.sh --dry-run   print what would go and how much; changes nothing, takes no lock
 #   sudo systemctl start docker-cleanup   real run. Not by calling the script: only the unit holds back a backup that comes due meanwhile
-# Removed: build cache not used for 7 days; untagged images; images no container uses that arrived here more than 14 days ago.
+# Removed: build cache not used for 48 hours; untagged images; images no container uses that arrived here more than 14 days ago.
 # Kept: every image a container (running or stopped) uses, every image named in manifests/, anything unreadable, and for each
 #   service built by us the version before each one in use. "Ours" = butler-iac/*, ghcr.io/william-dwe/*, and the compose service
 #   label, in case Docker still has an untagged older build. A rebuild with the same layers and config is not a version.
@@ -30,21 +30,48 @@ if [ -z "$dry" ]; then
   }
 fi
 
-free() { df -h --output=avail,pcent / | tail -1 | awk '{print $1 " (" $2 " used)"}'; }
+avail() { df -B1 --output=avail / | tail -n1 | tr -d ' '; }  # bytes
+amount() { numfmt --to=iec-i --suffix=B --round=nearest -- "$1"; }
+free_pretty() { df -h --output=avail,pcent / | tail -1 | awk '{print $1 " (" $2 " used)"}'; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-echo "free before: $(free)"
+# Prints "<count> <GB>" for the build cache entries the prune below would remove.
+old_cache() {
+  docker system df -v --format '{{json .BuildCache}}' >"$tmp/cache" || return 1
+  python3 - "$tmp/cache" <<'PY'
+import json, pathlib, re, sys
+unit = {"B": 1, "kB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
+records = {r["ID"].rstrip("*"): r for r in json.loads(pathlib.Path(sys.argv[1]).read_text() or "[]") or []}
+
+def recent(age):  # Docker only prints e.g. "47 hours ago" or "2 days ago"; empty means never used
+    m = re.match(r"(\d+) (day|week|month|year)s", age)
+    return bool(age) and not (m and (m[2] != "day" or int(m[1]) >= 2))
+
+# BuildKit keeps what is in use or recent, and every parent of what it keeps. --all: shared and internal entries go too.
+kept, todo = set(), [i for i, r in records.items() if r["InUse"] == "true" or recent(r["LastUsedSince"])]
+while todo:
+    i = todo.pop()
+    if i in records and i not in kept:
+        kept.add(i)
+        todo += filter(None, records[i].get("Parent", "").split(", "))
+sizes = [float(m[1]) * unit[m[2]] for i, r in records.items()
+         if i not in kept and (m := re.match(r"([\d.]+(?:e\+\d+)?)([kMGT]?B)$", r["Size"]))]
+print(len(sizes), f"{sum(sizes) / 1e9:.2f}")
+PY
+}
+before=$(avail)
+echo "free before: $(free_pretty)"
 
 docker image ls -a -q --no-trunc | sort -u >"$tmp/image-ids"
 docker ps -a -q --no-trunc >"$tmp/container-ids"
 [ -s "$tmp/container-ids" ] || { echo "Docker reports no containers at all; removing nothing" >&2; exit 1; }
 xargs -r docker image inspect <"$tmp/image-ids" >"$tmp/images"
 xargs -r docker container inspect <"$tmp/container-ids" >"$tmp/containers"
-[ -z "$dry" ] || docker system df -v --format '{{json .BuildCache}}' >"$tmp/cache"
+[ -z "$dry" ] || cache=$(old_cache)
 
 # Writes one line per image to remove to $tmp/plan: its tags; without tags its digest names; without either its ID.
 python3 - "$tmp" "$repo" <<'PY'
-import collections, datetime, json, os, pathlib, re, sys
+import collections, datetime, json, pathlib, re, sys
 tmp, repo = map(pathlib.Path, sys.argv[1:3])
 OURS = ("butler-iac/", "ghcr.io/william-dwe/")
 now = datetime.datetime.now(datetime.timezone.utc).timestamp()
@@ -125,26 +152,35 @@ for i in gone: print(f"remove {show(i)} (here since {day(i)}, {i['Size'] / 1e9:.
 print(f"{len(gone)} images, up to {sum(i['Size'] for i in gone) / 1e9:.2f} GB (layers shared with kept images stay)")
 # Removing the last tag also drops the digest names, so passing both would fail on the second.
 (tmp / "plan").write_text("".join(" ".join([r for r in i["refs"] if "@" not in r] or i["refs"] or [i["Id"]]) + "\n" for i in gone))
-
-if (tmp / "cache").exists():
-    unit = {"B": 1, "kB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
-    def old(age):  # Docker only prints e.g. "9 days ago"; weeks start at 14 days
-        m = re.match(r"(\d+) (day|week|month|year)s", age)
-        return not age or bool(m and (m[2] != "day" or int(m[1]) >= 7))
-    sizes = [float(m[1]) * unit[m[2]] for r in json.loads((tmp / "cache").read_text() or "[]") or []
-             if r["InUse"] == r["Shared"] == "false" and r["CacheType"] not in ("internal", "frontend") and old(r["LastUsedSince"])
-             and (m := re.match(r"([\d.]+)([kMGT]?B)$", r["Size"]))]
-    print(f"{len(sizes)} build cache records, up to {sum(sizes) / 1e9:.2f} GB")
 PY
 
-[ -z "$dry" ] || { echo "dry run: nothing removed"; exit 0; }
+if [ -n "$dry" ]; then
+  read -r count gb <<<"$cache"
+  echo "$count build cache entries not used for 48 hours, up to $gb GB"
+  echo "dry run: nothing removed"
+  exit 0
+fi
 
 rc=0
+removed=0
 while read -r -a refs; do
   # Without --force Docker itself refuses an image that any container uses.
-  docker image rm "${refs[@]}" >/dev/null || { echo "could not remove ${refs[*]}" >&2; rc=1; }
+  if docker image rm "${refs[@]}" >/dev/null; then removed=$((removed + 1)); else echo "could not remove ${refs[*]}" >&2; rc=1; fi
 done <"$tmp/plan"
-# Without --all, cache shared with kept images stays as well.
-docker builder prune --force --filter until=168h | tail -1 || rc=1
-echo "free after: $(free)"
+images_after=$(avail)
+echo "images: freed $(amount $((images_after - before))) ($removed images removed)"
+
+# On a loaded host the connection to the daemon can drop and fail the prune. Wait, see whether it got done anyway, else retry.
+for try in 1 2 3; do
+  docker builder prune --force --all --filter until=48h >/dev/null 2>"$tmp/prune-error" && break
+  cat "$tmp/prune-error" >&2
+  grep -qE 'use of closed|code = Unavailable|connection reset by peer|broken pipe|unexpected EOF' "$tmp/prune-error" ||
+    { rc=1; break; }
+  sleep "${CLEANUP_RETRY_WAIT:-60}"
+  if left=$(old_cache) && [ "${left%% *}" = 0 ]; then echo "build cache: nothing old is left, the prune finished all the same"; break; fi
+  if [ "$try" -lt 3 ]; then echo "build cache: connection to Docker dropped, trying again"; else rc=1; fi
+done
+after=$(avail)
+echo "build cache: freed $(amount $((after - images_after)))"
+echo "free after: $(free_pretty)"
 exit "$rc"

@@ -168,7 +168,7 @@ sudo -E restic restore latest --target /var/tmp/restore --include /home/agentops
 
 ## Disk cleanup
 
-`docker-cleanup.timer` (Saturday 12:00, role `cleanup`, `scripts/docker-cleanup.sh`, user `ubuntu`) removes build cache not used for 7 days, untagged images, and images that no container uses and that arrived here more than 14 days ago. It never touches containers, volumes or networks.
+`docker-cleanup.timer` (Saturday 12:00, role `cleanup`, `scripts/docker-cleanup.sh`, user `ubuntu`) removes build cache not used for 48 hours (also entries shared with images; the images stay), untagged images, and images that no container uses and that arrived here more than 14 days ago. It never touches containers, volumes or networks. Each run also logs how much disk each step (image removal, cache prune) freed. If the connection to Docker drops during the cache prune, the run waits a minute, checks whether anything old is left, and tries at most twice more.
 
 - **Kept for a rollback:** for each service built by us (`butler-iac/*`, `ghcr.io/william-dwe/*`) the version before the one in use. After a rollback that can mean two or three images. Images named in `manifests/` and images it cannot read also stay. The header of the script has the exact rules.
 - **Hivestash has no rollback image** until its image is tagged by commit. Its manifest reuses the tag `:local`, and Docker drops the old build as soon as the tag moves, before any cleanup. See [Hivestash image tags](#hivestash-image-tags).
