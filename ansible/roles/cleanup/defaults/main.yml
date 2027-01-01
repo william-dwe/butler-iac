@@ -1,0 +1,2 @@
+admin_user: ubuntu
+infra_dir: "/home/{{ admin_user }}/services/butler-iac"

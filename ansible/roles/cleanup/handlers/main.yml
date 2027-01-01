@@ -1,0 +1,5 @@
+# systemd 255 cannot reload journald. A restart keeps the services' log streams open and restarts nothing else.
+- name: Restart journald
+  ansible.builtin.systemd:
+    name: systemd-journald
+    state: restarted

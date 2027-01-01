@@ -1,0 +1,17 @@
+[Unit]
+Description=Weekly removal of old Docker images and build cache
+OnFailure=docker-cleanup-notify.service
+Wants=docker.service
+After=docker.service
+# A backup that comes due while this runs waits for it. The script itself waits for a backup that is already running.
+Before=backup.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+ExecStart=/home/ubuntu/services/butler-iac/scripts/docker-cleanup.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=90min
+NoNewPrivileges=yes

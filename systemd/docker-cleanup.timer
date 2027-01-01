@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly removal of old Docker images and build cache
+
+[Timer]
+OnCalendar=Sat *-*-* 12:00:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

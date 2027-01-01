@@ -89,6 +89,7 @@ systemctl enable --now butler-review-queue.timer
 | `scripts/hermes-sudo.sh on\|off\|status` | Manage Hermes passwordless sudo grant. |
 | `scripts/butler.sh restart\|down\|status\|logs` | Scoped Butler Compose control. Deploy through `ansible-playbook playbooks/services.yml --tags butler-deploy`. |
 | `scripts/dotenv-env.sh render\|status` | Decrypt committed `.env` into `~/.config/butler-iac/runtime.env`, or report setup status without values. |
+| `scripts/docker-cleanup.sh --dry-run` | Shows what the weekly Docker cleanup would remove. See [Disk cleanup](#disk-cleanup). |
 | `scripts/browser-watchdog.sh` | Closes Chrome tabs whose renderer stopped answering (`BROWSER_WATCHDOG_DRY=1` only reports) and alerts through Hermes. Run by `browser-watchdog.timer` every 10 min. |
 | `scripts/gh-secrets-sync.sh [--dry-run] [owner/repo ...]` | Push `vault_butler_iac_app_id/key` from Ansible Vault to the repo's `BUTLER_IAC_APP_ID/KEY` Actions secrets (needed by the `bump` job). Run as `ubuntu`. |
 
@@ -164,6 +165,27 @@ sudo -E restic snapshots
 sudo -E restic restore latest --target /var/tmp/restore --include /home/agentops/data
 # SQLite DBs are in the same snapshot under /var/tmp/agent-backup-stage/home/agentops/...; copy those over the live paths.
 ```
+
+## Disk cleanup
+
+`docker-cleanup.timer` (Saturday 12:00, role `cleanup`, `scripts/docker-cleanup.sh`, user `ubuntu`) removes build cache not used for 7 days, untagged images, and images that no container uses and that arrived here more than 14 days ago. It never touches containers, volumes or networks.
+
+- **Kept for a rollback:** for each service built by us (`butler-iac/*`, `ghcr.io/william-dwe/*`, or the compose service label on an untagged build) the version before the current one. Images named in `manifests/` and images it cannot read also stay. The header of the script has the exact rules.
+- **Hivestash limit:** its manifest reuses the tag `:local`, and Docker may drop the old build when the tag moves. The cleanup keeps the old build only if Docker still has it.
+- **Lock:** `flock` on the checkout's `.git` directory. `gitops-pull-apply.sh` holds it shared and retries a minute later if the cleanup is running; the cleanup holds it exclusively. Anything else that builds, pulls or recreates containers should take it shared: `flock -s ~/services/butler-iac/.git <command>`. Backups are kept apart by systemd instead: the cleanup waits for a running `backup.service`, and `Before=backup.service` makes a backup that comes due wait for the cleanup. Running `backup.sh` or `docker-cleanup.sh` by hand skips that, so start the units.
+- **Logs:** the same role limits the journal to 200 MB (`/etc/systemd/journald.conf.d/50-size.conf`) and rotates `btmp` early at 25 MB.
+- **Install:** `cd ansible && ansible-playbook playbooks/services.yml --tags cleanup`. This restarts `systemd-journald` once and nothing else.
+- **Look first, run now, read the log:** `scripts/docker-cleanup.sh --dry-run`; `sudo systemctl start docker-cleanup.service`; `journalctl -u docker-cleanup.service`. A failure alerts through `docker-cleanup-notify.service`.
+- **Undo** (before reverting the commit, because the units are links into this checkout):
+
+```bash
+sudo systemctl disable --now docker-cleanup.timer
+sudo rm -f /etc/systemd/system/docker-cleanup{.service,.timer,-notify.service} /etc/systemd/journald.conf.d/50-size.conf
+sudo sed -i '/maxsize 25M/d' /etc/logrotate.d/btmp
+sudo systemctl daemon-reload && sudo systemctl restart systemd-journald
+```
+
+Removed images and old journal entries do not come back; images are pulled or built again when needed.
 
 ## Security
 

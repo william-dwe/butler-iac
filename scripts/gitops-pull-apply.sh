@@ -20,6 +20,9 @@ age=$(( $(date +%s) - last_ts ))
 interval=$full_interval
 [ "$last_status" = ok ] || interval=$retry_interval
 if [ -z "${GITOPS_FORCE:-}" ] && [ "$behind" -eq 0 ] && [ "$last_rev" = "$(git -C "$repo" rev-parse --short HEAD)" ] && [ "$age" -lt "$interval" ]; then exit 0; fi
+# Shared lock: docker-cleanup.sh takes it exclusively. Leaving before the stamp is written makes the next tick retry.
+exec 9<"$repo/.git"
+flock -sn 9 || { echo "docker cleanup is running; the deploy follows on the next run"; exit 0; }
 echo "full apply: behind=$behind last_full=${age}s ago ($last_status)"
 mkdir -p "$(dirname "$stamp")"
 trap 'rc=$?; printf "%s %s %s\n" "$(date +%s)" "$([ $rc -eq 0 ] && echo ok || echo fail)" "$(git -C "$repo" rev-parse --short HEAD)" >"$stamp"' EXIT
