@@ -25,7 +25,7 @@ no wiki notes or Butler application code.
 |Butler dashboard + API|`manifests/butler/compose.yml` project `butler-iac`|containers; shared default network `butler_default`|Caddy `https://butler.williamwibowo.com` -> host loopback `:3100` -> `127.0.0.1:8765` (Caddy injects `Tailscale-User-Login`; keep the site private)|
 |9router (LLM router)|`manifests/9router/compose.yml`|container `9router`|`http://<tailscale-ip>:20128`|
 |Website (william-portfolio)|`manifests/portfolio/compose.yml`|container `portfolio` (public GHCR image, digest bumped by the site repo's CI)|loopback `:3200` -> Caddy on `PUBLIC_BIND_IP` -> Cloudflare -> `https://williamwibowo.com`|
-|Hivellama hub (local models on other devices)|`manifests/hivellama/`|container `hivellama`; keys in `/home/agentops/data/hivellama`|Caddy `https://hivellama.williamwibowo.com` (tailnet only) and `http://<tailscale-ip>:11600`; workers need the second, 9router uses `http://hivellama:11600/v1`|
+|Hivellama hub (local models on other devices)|`manifests/hivellama/`|container `hivellama`; keys in `/home/agentops/data/hivellama`|Caddy `https://hivellama.williamwibowo.com` (tailnet only) and `http://<tailscale-ip>:11600`; workers accept either from v1.3.0 (older ones only the second), 9router uses `http://hivellama:11600/v1`|
 |Orca server|`ansible/roles/orca/`|systemd `orca-server.service` as `agentops`|`<tailscale-ip>:6768`, paired Orca clients only|
 |Headroom (prompt compression)|`manifests/headroom/compose.yml`|container `headroom`|`http://headroom:8787`, Docker network only|
 

@@ -69,7 +69,7 @@ hivestash.williamwibowo.com {
 	}
 }
 
-# Hivellama hub. The address on port 11600 keeps working next to this one; workers still need it (they refuse https).
+# Hivellama hub. The address on port 11600 keeps working next to this one; workers older than v1.3.0 need it.
 # No flush_interval: Caddy already passes streamed replies on at once, and with -1 the hub would not notice a client that left.
 hivellama.williamwibowo.com {
 	import private

@@ -265,7 +265,8 @@ Assign models in `manifests/hivellama/hive.yaml` and commit. Keys live in `/home
 On a new host, run `ansible-playbook playbooks/services.yml --tags hivellama` before the timer starts the stack.
 
 The dashboard and the API are at `https://hivellama.williamwibowo.com` (Caddy, tailnet only) and still at `http://<tailscale-ip>:11600`.
-Workers must use the second: the worker program refuses an `https` hub URL. So open the dashboard there to copy a worker's command.
+Workers can use either. From v1.3.0 they accept an `https` hub URL whose name has a Tailscale address and a valid certificate; check-ins through it also depend on Caddy.
+Before using `https` on a device that already has an older version, run `git pull` in its `hivellama` folder (on a Mac worker, also remove `bin/hive-worker`). An older `./hive` can replace the worker's key and then stop at the `https` URL.
 Everyone who comes through Caddy shares one limit of 10 wrong sign-ins and 5 join requests a minute, because the hub sees only Caddy's address.
 
 ```bash
