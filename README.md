@@ -264,6 +264,10 @@ The hub from [william-dwe/hivellama](https://github.com/william-dwe/hivellama) r
 Assign models in `manifests/hivellama/hive.yaml` and commit. Keys live in `/home/agentops/data/hivellama` (in the daily backup and `backup.yml`).
 On a new host, run `ansible-playbook playbooks/services.yml --tags hivellama` before the timer starts the stack.
 
+The dashboard and the API are at `https://hivellama.williamwibowo.com` (Caddy, tailnet only) and still at `http://<tailscale-ip>:11600`.
+Workers must use the second: the worker program refuses an `https` hub URL. So open the dashboard there to copy a worker's command.
+Everyone who comes through Caddy shares one limit of 10 wrong sign-ins and 5 join requests a minute, because the hub sees only Caddy's address.
+
 ```bash
 docker exec hivellama /hive hub add-worker <name>   # prints that worker's key, once
 docker exec hivellama /hive hub client-key          # for the 9router provider, base URL http://hivellama:11600/v1

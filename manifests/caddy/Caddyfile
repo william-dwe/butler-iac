@@ -69,6 +69,16 @@ hivestash.williamwibowo.com {
 	}
 }
 
+# Hivellama hub. The address on port 11600 keeps working next to this one; workers still need it (they refuse https).
+# No flush_interval: Caddy already passes streamed replies on at once, and with -1 the hub would not notice a client that left.
+hivellama.williamwibowo.com {
+	import private
+	reverse_proxy {$TAILSCALE_IP}:11600 {
+		# The hub does not know that it is behind HTTPS, so its sign-in cookie lacks Secure.
+		header_down Set-Cookie "^(.*)$" "$1; Secure"
+	}
+}
+
 # Public site. Not `import private`: it binds the host's NIC address (the cloud NAT forwards the public IP to it; a
 # 0.0.0.0 bind would clash with the Tailscale-bound sites on :443). UFW lets only Cloudflare's ranges reach 443, and
 # the apex/www records are proxied, so visitors never talk to this host directly.
