@@ -1,5 +1,5 @@
 [Unit]
-Description=Telegram alert (via Hermes) that the Docker cleanup failed
+Description=Telegram alert that the Docker cleanup failed
 Wants=docker.service
 After=docker.service
 

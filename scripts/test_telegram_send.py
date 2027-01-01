@@ -231,6 +231,30 @@ class CallerTest(Base):
         self.assertRegex(example, r"(?m)^ALERT_TELEGRAM_BOT_TOKEN=$")
         self.assertRegex(example, r"(?m)^ALERT_TELEGRAM_CHAT_ID=$")
 
+    def stack_env(self, runtime_lines):
+        runtime, stack = self.t / "runtime.env", self.t / "stack.env"
+        runtime.write_text("".join(line + "\n" for line in runtime_lines))
+        r = self.run_script(ROOT / "scripts/stack-env.sh", env={
+            "RUNTIME_ENV": str(runtime), "STACK_ENV": str(stack), "STACK_OWNER": getpass.getuser(),
+            "WIKI_DIR": "/w", "BUTLER_DIR": "/b"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r, stack.read_text().splitlines()
+
+    def test_well_formed_settings_are_kept(self):
+        for quote in ('"', "'", ""):
+            lines = [f"ALERT_TELEGRAM_BOT_TOKEN={quote}{TOKEN}{quote}", f"ALERT_TELEGRAM_CHAT_ID={quote}-100{CHAT}{quote}"]
+            r, stack = self.stack_env(lines)
+            self.assertEqual([l for l in stack if l.startswith("ALERT_")], lines)
+            self.assertNotIn("left out", r.stderr)
+
+    def test_a_setting_that_would_break_compose_is_left_out(self):
+        for bad in (f'""{TOKEN}""', f'"\\"{TOKEN}\\""', f"'\"{TOKEN}\"'", f'"{TOKEN} "', f'"{TOKEN}', f'"${TOKEN}"'):
+            r, stack = self.stack_env([f"ALERT_TELEGRAM_BOT_TOKEN={bad}", f'ALERT_TELEGRAM_CHAT_ID="{CHAT}"', 'API_SERVER_KEY="k"'])
+            self.assertEqual([l for l in stack if l.startswith(("ALERT_", "API_"))],
+                             [f'ALERT_TELEGRAM_CHAT_ID="{CHAT}"', 'API_SERVER_KEY="k"'], bad)
+            self.assertIn("ALERT_TELEGRAM_BOT_TOKEN left out", r.stderr)
+            self.assertNotIn("ALERT_TELEGRAM_CHAT_ID left out", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

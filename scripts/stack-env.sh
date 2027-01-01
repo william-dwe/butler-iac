@@ -21,6 +21,12 @@ if grep -qE '^MAIL_ROUTES=.+".+' "$tmp"; then
   echo "MAIL_ROUTES must not contain quotes, e.g. {me@example.com: [name1, name2]}" >&2
   exit 1
 fi
+# The same hazard for the Telegram settings, but alerts have a fallback, so leave a bad line out instead of failing the deploy.
+good="^ALERT_TELEGRAM_[A-Z_]+=(\"[A-Za-z0-9_:@-]*\"|'[A-Za-z0-9_:@-]*'|[A-Za-z0-9_:@-]*)\$"
+for key in $(grep '^ALERT_TELEGRAM_' "$tmp" | grep -vE "$good" | cut -d= -f1 || true); do
+  echo "stack-env: $key left out of stack.env (quotes, spaces or other unexpected characters). Re-enter it on the Secrets page; until then alerts go through Hermes." >&2
+done
+sed -i -E "/^ALERT_TELEGRAM_/{/$good/!d}" "$tmp"
 chown "$owner:$owner" "$tmp"
 chmod 0600 "$tmp"
 mv -f "$tmp" "$stack"

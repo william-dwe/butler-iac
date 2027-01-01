@@ -1,5 +1,5 @@
 [Unit]
-Description=Telegram alert (via Hermes) when disk or memory use reaches 90%
+Description=Telegram alert when disk or memory use reaches 90%
 Wants=docker.service
 After=docker.service
 

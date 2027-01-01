@@ -170,7 +170,7 @@ sudo -E restic restore latest --target /var/tmp/restore --include /home/agentops
 
 All server alerts (backup, GitOps, Docker cleanup, review queue, disk/memory, browser watchdog) and the daily task reminder (`task-reminder.timer`, 17:00 Asia/Jakarta) go through `scripts/telegram-send.sh`, which calls the Bot API.
 
-- **Settings:** `ALERT_TELEGRAM_BOT_TOKEN` and `ALERT_TELEGRAM_CHAT_ID`, set on the Butler Secrets page. GitOps copies them to `~/.config/butler-iac/stack.env` (`ubuntu` 0600); the script reads them there, so no unit needs reinstalling and both `root` and `ubuntu` units work.
+- **Settings:** `ALERT_TELEGRAM_BOT_TOKEN` and `ALERT_TELEGRAM_CHAT_ID`, set on the Butler Secrets page (paste without quotes or spaces; a value with unexpected characters is left out and logged by `gitops-pull-apply.service`). GitOps copies them to `~/.config/butler-iac/stack.env` (`ubuntu` 0600); the script reads them there, so no unit needs reinstalling and both `root` and `ubuntu` units work.
 - **Hermes fallback (temporary):** if a setting is missing or the Bot API call fails, the message goes through `hermes send` and the journal says so (`journalctl -u <unit>`, lines starting `telegram:`). A timed-out request that Telegram did accept can arrive twice.
 - **Later step, before stopping Hermes:** once the journal shows `sent via Telegram Bot API`, remove `via_hermes` from the script. The Butler review queue still runs its librarian inside Hermes and needs its own replacement.
 - **Reminder timer on an existing host:** `sudo systemctl link ~/services/butler-iac/systemd/task-reminder.service && sudo systemctl enable --now ~/services/butler-iac/systemd/task-reminder.timer` (new hosts get it from the `common` role).
