@@ -1,5 +1,5 @@
 [Unit]
-Description=Telegram alert (via Hermes) that the GitOps pull/apply failed
+Description=Telegram alert that the GitOps pull/apply failed
 Wants=docker.service
 After=docker.service
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=Close hung Chrome tabs that block Playwright MCP, alert via Hermes
+Description=Close hung Chrome tabs that block Playwright MCP, alert on Telegram
 Wants=docker.service
 After=docker.service
 

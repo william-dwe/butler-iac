@@ -1,5 +1,5 @@
 [Unit]
-Description=Telegram alert (via Hermes) that the Butler review queue run failed
+Description=Telegram alert that the Butler review queue run failed
 Wants=docker.service
 After=docker.service
 

@@ -20,6 +20,8 @@
     - resource-alert.timer
     - browser-watchdog.service
     - browser-watchdog.timer
+    - task-reminder.service
+    - task-reminder.timer
   register: gitops_units
 
 - name: Enable GitOps pull-apply timer
@@ -29,7 +31,7 @@
     state: started
     daemon_reload: "{{ gitops_units.changed }}"
 
-# Disk/memory >= 90% alert to Telegram (scripts/resource-alert.sh), same Hermes `send` path as the GitOps alerts.
+# Disk/memory >= 90% alert to Telegram (scripts/resource-alert.sh), same telegram-send.sh path as the GitOps alerts.
 - name: Enable resource alert timer
   ansible.builtin.systemd:
     name: resource-alert.timer
@@ -37,10 +39,19 @@
     state: started
     daemon_reload: "{{ gitops_units.changed }}"
 
-# Closes hung Chrome tabs that block Playwright MCP (scripts/browser-watchdog.sh), alerting through Hermes `send`.
+# Closes hung Chrome tabs that block Playwright MCP (scripts/browser-watchdog.sh), alerting through telegram-send.sh.
 - name: Enable browser watchdog timer
   ansible.builtin.systemd:
     name: browser-watchdog.timer
     enabled: true
     state: started
     daemon_reload: "{{ gitops_units.changed }}"
+
+# Daily 17:00 Asia/Jakarta task checkout reminder (scripts/task-reminder.sh).
+- name: Enable task reminder timer
+  ansible.builtin.systemd:
+    name: task-reminder.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ gitops_units.changed }}"
+  when: not ansible_check_mode

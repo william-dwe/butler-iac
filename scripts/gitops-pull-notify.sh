@@ -2,15 +2,12 @@
 # Telegram alert when gitops-pull-apply.service fails (it has OnFailure=gitops-pull-notify.service). Runs as ubuntu (docker group).
 # With `success <summary-file>` (called by gitops-pull-apply.sh after a deploy that changed something, or recovered from
 # a failure) it sends a success message instead and clears the failure throttle state.
-# Sends through Hermes with `hermes send` (no LLM involved). Failed applies retry every 5 minutes, so a persistent failure is
+# Sends through telegram-send.sh (no LLM involved). Failed applies retry every 5 minutes, so a persistent failure is
 # throttled: the same error is re-sent at most once per GITOPS_NOTIFY_REPEAT seconds (default 3600); a new error sends at once.
 set -euo pipefail
 
 mode=${1:-fail}
 summary_file=${2:-}
-profile=${HERMES_PROFILE:-orchestrator}
-target=${HERMES_TARGET:-telegram}
-container=${HERMES_CONTAINER:-hermes-gateway}
 repeat=${GITOPS_NOTIFY_REPEAT:-3600}
 # Defaults describe gitops-pull-apply; other units (e.g. butler-review-queue-notify.service) override via Environment=.
 unit=${NOTIFY_UNIT:-gitops-pull-apply.service}
@@ -21,7 +18,7 @@ fence='```'
 
 send() { # $1 subject, $2 body
   [ -z "${GITOPS_NOTIFY_DRY:-}" ] || { printf 'SUBJECT: %s\n%s\n' "$1" "$2"; return 1; }
-  printf '%s\n' "$2" | docker exec -i -u hermes "$container" hermes -p "$profile" send --to "$target" -s "$1" -f - >/dev/null
+  printf '%s\n' "$2" | "$(dirname "$0")/telegram-send.sh" "$1"
 }
 
 if [ "$mode" = success ]; then
@@ -30,7 +27,7 @@ if [ "$mode" = success ]; then
   msg=$(printf 'butler-iac was pulled and applied.\n\n%s\n%s\n%s' "$fence" "${details//$fence/\'\'\'}" "$fence" | head -c 3800)
   if send "$subject" "$msg"; then
     rm -f "$state"
-    echo "success alert sent via hermes ($profile -> $target)"
+    echo "success alert sent"
   fi
   exit 0
 fi
@@ -54,5 +51,5 @@ msg=$(printf '%s\n\nLogs (last 10 lines):\n%s\n%s\n%s\nFull log: `journalctl -u 
 if send "$subject" "$msg"; then
   mkdir -p "$(dirname "$state")"
   printf '%s %s\n' "$sig" "$now" >"$state"
-  echo "alert sent via hermes ($profile -> $target)"
+  echo "alert sent"
 fi

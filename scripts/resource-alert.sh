@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Telegram alert when disk (/) or memory use reaches RESOURCE_ALERT_PCT (default 90). Runs as ubuntu (docker group) from
-# resource-alert.timer every 5 minutes. Sends through Hermes with `hermes send` (no LLM involved).
+# resource-alert.timer every 5 minutes. Sends through telegram-send.sh (no LLM involved).
 # Memory use = 100 - MemAvailable/MemTotal, so reclaimable page cache does not count. A metric that stays over the
 # threshold is re-sent at most every RESOURCE_ALERT_REPEAT seconds (default 3h); a "recovered" message follows once it
 # drops below RESOURCE_ALERT_CLEAR_PCT (default 85), so a value hovering around 90 does not flap.
@@ -9,17 +9,14 @@ set -euo pipefail
 pct=${RESOURCE_ALERT_PCT:-90}
 clear=${RESOURCE_ALERT_CLEAR_PCT:-85}
 repeat=${RESOURCE_ALERT_REPEAT:-10800}
-profile=${HERMES_PROFILE:-orchestrator}
-target=${HERMES_TARGET:-telegram}
-container=${HERMES_CONTAINER:-hermes-gateway}
 state_dir=${RESOURCE_ALERT_STATE:-$HOME/.local/state/butler-iac/resource-alert}
 mkdir -p "$state_dir"
 fence='```'
 
 send() { # $1 subject, $2 body
   [ -z "${RESOURCE_ALERT_DRY:-}" ] || { printf 'SUBJECT: %s\n%s\n' "$1" "$2"; return 0; }
-  # ponytail: 60s cap; a swapping host can hang docker exec, and the next tick retries because state is written only after a send.
-  printf '%s\n' "$2" | timeout 60 docker exec -i -u hermes "$container" hermes -p "$profile" send --to "$target" -s "$1" -f - >/dev/null
+  # The next tick retries a failed send, because state is written only after a send.
+  printf '%s\n' "$2" | "$(dirname "$0")/telegram-send.sh" "$1"
 }
 
 detail() { # $1 metric

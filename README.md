@@ -154,7 +154,7 @@ A daily encrypted [restic](https://restic.net) backup of agent state runs from `
 
 - **Repository:** `/home/ubuntu/backups/restic` (local, same disk: protects against mistakes, NOT disk loss). Password: `~/.config/butler-iac/backup.pass` (root 0600). It is installed from Ansible Vault (`vault_backup_password` in `ansible/group_vars/all/vault.yml`, like the dotenvx key) so backups stay readable if the host is lost; if that variable is undefined the role generates a password once on the host and reminds you to add it to the vault. Add it with `cd ansible && ansible-vault edit group_vars/all/vault.yml` (new line `vault_backup_password: "<contents of backup.pass>"`), then re-run `--tags backup`.
 - **Off-box (Google Drive via rclone):** after each local backup, new snapshots are `restic copy`'d to the Drive folder `agent-state` with the same retention (scope `drive.file`: the token only sees files the backup created; Drive trash is disabled so prunes free quota). **First-time login, on the VPS:** `sudo scripts/gdrive-relogin.sh --setup` asks for the OAuth client id/secret (Cloud Console → Credentials; the Drive API must be enabled in that project, the consent screen should be **In production** or tokens expire after 7 days, and a Web-application client must list `http://127.0.0.1:53682/` as a redirect URI), prints a consent link, and takes the address you paste back (it ends on a 'site can't be reached' page; copy it from the address bar). It writes root-only `rclone.conf` + `backup.env`; the next backup initialises the Drive repo. Optionally seed the same values from Ansible Vault (`vault_gdrive_client_id`, `vault_gdrive_client_secret`, `vault_gdrive_token`) so a rebuilt host starts logged in; the role only creates `rclone.conf`, never overwrites the live token.
-- **Failure alerts:** `backup.service` has `OnFailure=backup-notify.service`, which sends a Telegram message through Hermes (`hermes -p orchestrator send --to telegram`, no LLM involved) with the last log lines (token-shaped strings masked). If the failure looks like Google login trouble (`invalid_grant`, expired or revoked), the message also contains the OAuth relogin link and the exact command: `sudo scripts/gdrive-relogin.sh '<address from the browser bar>'`, then `sudo systemctl start backup.service`.
+- **Failure alerts:** `backup.service` has `OnFailure=backup-notify.service`, which sends a [Telegram message](#telegram-alerts) (no LLM involved) with the last log lines (token-shaped strings masked). If the failure looks like Google login trouble (`invalid_grant`, expired or revoked), the message also contains the OAuth relogin link and the exact command: `sudo scripts/gdrive-relogin.sh '<address from the browser bar>'`, then `sudo systemctl start backup.service`.
 - **Store the secrets in the vault (disaster recovery):** `scripts/vault-seed-backup.sh` (run as `ubuntu`) copies the restic password and the Drive client id/secret from the host into `ansible/group_vars/all/vault.yml` via `ansible-vault edit` without printing any value, then re-reads the vault to verify. `--dry-run` only reports, `--yes` skips the prompt, `--commit` commits locally. Idempotent.
 - **Run now / status:** `sudo systemctl start backup.service`; `journalctl -u backup.service`; `sudo restic -r /home/ubuntu/backups/restic -p ~/.config/butler-iac/backup.pass snapshots`.
 - **Restore** (stop the affected containers first, restore into a scratch dir, then copy back):
@@ -165,6 +165,15 @@ sudo -E restic snapshots
 sudo -E restic restore latest --target /var/tmp/restore --include /home/agentops/data
 # SQLite DBs are in the same snapshot under /var/tmp/agent-backup-stage/home/agentops/...; copy those over the live paths.
 ```
+
+## Telegram alerts
+
+All server alerts (backup, GitOps, Docker cleanup, review queue, disk/memory, browser watchdog) and the daily task reminder (`task-reminder.timer`, 17:00 Asia/Jakarta) go through `scripts/telegram-send.sh`, which calls the Bot API.
+
+- **Settings:** `ALERT_TELEGRAM_BOT_TOKEN` and `ALERT_TELEGRAM_CHAT_ID`, set on the Butler Secrets page (paste without quotes or spaces; a value with unexpected characters is left out and logged by `gitops-pull-apply.service`). GitOps copies them to `~/.config/butler-iac/stack.env` (`ubuntu` 0600); the script reads them there, so no unit needs reinstalling and both `root` and `ubuntu` units work.
+- **Hermes fallback (temporary):** if a setting is missing or the Bot API call fails, the message goes through `hermes send` and the journal says so (`journalctl -u <unit>`, lines starting `telegram:`). A timed-out request that Telegram did accept can arrive twice.
+- **Later step, before stopping Hermes:** once the journal shows `sent via Telegram Bot API`, remove `via_hermes` from the script. The Butler review queue still runs its librarian inside Hermes and needs its own replacement.
+- **Reminder timer on an existing host:** `sudo systemctl link ~/services/butler-iac/systemd/task-reminder.service && sudo systemctl enable --now ~/services/butler-iac/systemd/task-reminder.timer` (new hosts get it from the `common` role).
 
 ## Disk cleanup
 
@@ -220,7 +229,7 @@ else gets docker-group access.
 
 ### Polling and alerts
 - **Gate:** the timer fires every minute but each run only does `git fetch` (`scripts/gitops-pull-apply.sh`). The full apply runs when the remote has new commits, when HEAD differs from the last applied revision, 30 min after the last full run (picks up image tag updates; `GITOPS_FULL_INTERVAL`), or 5 min after a failed one (`GITOPS_RETRY_INTERVAL`). `GITOPS_FORCE=1` skips the gate. State: `~/.local/state/butler-iac/gitops-last-full`.
-- **Failure alert:** `gitops-pull-apply.service` has `OnFailure=gitops-pull-notify.service`, which sends a Telegram message through Hermes (`🚨 GitOps deploy FAILED`, last 10 log lines in a code block). The same error is re-sent at most hourly (`GITOPS_NOTIFY_REPEAT`).
+- **Failure alert:** `gitops-pull-apply.service` has `OnFailure=gitops-pull-notify.service`, which sends a [Telegram message](#telegram-alerts) (`🚨 GitOps deploy FAILED`, last 10 log lines in a code block). The same error is re-sent at most hourly (`GITOPS_NOTIFY_REPEAT`).
 - **Success alert:** after a full apply that changed the repo revision or any container/image, or that recovers from an alerted failure, `✅ GitOps deploy succeeded` lists the revision change and recreated containers. Unchanged runs stay silent.
 - `scripts/gitops-pull-notify.sh` is generic: `NOTIFY_UNIT`, `NOTIFY_TITLE`, `NOTIFY_WHAT`, `NOTIFY_STATE_NAME` select the unit; `butler-review-queue-notify.service` reuses it (`OnFailure=` of `butler-review-queue.service`). Test without sending: `GITOPS_NOTIFY_DRY=1 scripts/gitops-pull-notify.sh`.
 
