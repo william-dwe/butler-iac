@@ -3,6 +3,9 @@ name: hermes
 x-hermes: &hermes
   image: nousresearch/hermes-agent@sha256:9774f4f39a9bb8c2f68ce728ed5e99ddbad282163be56764afacf88ed952b784 # :latest manifest list, resolved 2026-10-10
   restart: unless-stopped
+  # Hermes is switched off: GitOps removes the four containers; volumes, images and ~/.hermes stay. To start it again,
+  # revert this change. scripts/butler-review-queue.sh looks for the next line, so keep it as it is.
+  deploy: &hermes-off { replicas: 0 }
   volumes:
     # Bind mount of existing state; image HERMES_HOME=/opt/data.
     - /home/agentops/.hermes:/opt/data
@@ -103,6 +106,7 @@ services:
     image: ghcr.io/nesquena/hermes-webui@sha256:9935e8c525249383267d104dccb3f974beaacd243c52862957d3d470b2dc103f
     container_name: hermes-webui
     restart: unless-stopped
+    deploy: *hermes-off
     depends_on:
       agent-src:
         condition: service_completed_successfully
