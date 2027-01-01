@@ -1,9 +1,9 @@
 name: hivestash # ignored when included from the root docker-compose.yml (project is butler-iac)
 
-# Built from the public repository at a pinned commit; bump all three hashes together.
+# Built from the public repository at a pinned commit; set the new commit in both `build` lines and both `image` lines.
 x-hivestash: &hivestash
-  image: butler-iac/hivestash:local
-  build: https://github.com/william-dwe/hivestash.git#99c668d17a3514775c642722a2aec5db44f3aebf
+  image: butler-iac/hivestash:29c62d64d112
+  build: https://github.com/william-dwe/hivestash.git#29c62d64d112ff592b785fc7febfcadb13273725
   pull_policy: build
   restart: unless-stopped
   read_only: true
@@ -31,8 +31,8 @@ services:
     networks: [hivestash]
 
   hivestash-web:
-    image: butler-iac/hivestash-web:local
-    build: https://github.com/william-dwe/hivestash.git#99c668d17a3514775c642722a2aec5db44f3aebf:web
+    image: butler-iac/hivestash-web:29c62d64d112
+    build: https://github.com/william-dwe/hivestash.git#29c62d64d112ff592b785fc7febfcadb13273725:web
     pull_policy: build
     restart: unless-stopped
     read_only: true
