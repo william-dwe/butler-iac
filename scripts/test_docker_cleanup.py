@@ -223,7 +223,7 @@ class SafetyTest(Base):
     def test_only_images_and_build_cache_are_ever_changed(self):
         self.assertEqual(self.run_it().returncode, 0)
         self.assertEqual(self.changes(), [["image", "rm", "vendor/a:1"], ["image", "rm", "vendor/b:1"],
-                                          ["builder", "prune", "--force", "--filter", "until=168h"]])
+                                          ["builder", "prune", "--force", "--all", "--filter", "until=48h"]])
 
     def test_script_text_has_no_other_docker_command(self):
         code = "\n".join(l for l in SCRIPT.read_text().splitlines() if not l.lstrip().startswith("#"))
@@ -236,13 +236,20 @@ class SafetyTest(Base):
         self.cache = [{"Size": "1.5GB", "LastUsedSince": "3 weeks ago", "InUse": "false", "Shared": "false", "CacheType": "regular"},
                       {"Size": "500MB", "LastUsedSince": "7 days ago", "InUse": "false", "Shared": "false", "CacheType": "regular"},
                       {"Size": "9GB", "LastUsedSince": "6 days ago", "InUse": "false", "Shared": "false", "CacheType": "regular"},
-                      {"Size": "9GB", "LastUsedSince": "2 months ago", "InUse": "false", "Shared": "true", "CacheType": "regular"}]
+                      {"Size": "9GB", "LastUsedSince": "2 months ago", "InUse": "false", "Shared": "true", "CacheType": "regular"},
+                      {"Size": "4GB", "LastUsedSince": "1 day ago", "InUse": "false", "Shared": "false", "CacheType": "regular"}]
         r = self.run_it("--dry-run")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.changes(), [])
         self.assertIn("vendor/a:1", r.stdout)
         self.assertIn("2 images, up to 0.20 GB", r.stdout)
-        self.assertIn("2 build cache records, up to 2.00 GB", r.stdout)
+        self.assertIn("3 build cache entries not used for 48 hours, up to 11.00 GB", r.stdout)
+
+    def test_each_removal_step_logs_what_it_freed(self):
+        out = self.run_it().stdout
+        self.assertRegex(out, r"(?m)^images: freed -?\d+ GiB")
+        self.assertRegex(out, r"(?m)^build cache: freed -?\d+ GiB")
+        self.assertLess(out.index("images: freed"), out.index("build cache: freed"))
 
     def test_free_space_is_logged_before_and_after(self):
         out = self.run_it().stdout

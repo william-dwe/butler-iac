@@ -2,7 +2,7 @@
 # Weekly Docker cleanup (docker-cleanup.timer, runs as ubuntu). Removes only images and build cache, never containers, volumes or networks.
 #   scripts/docker-cleanup.sh --dry-run   print what would go and how much; changes nothing, takes no lock
 #   sudo systemctl start docker-cleanup   real run. Not by calling the script: only the unit holds back a backup that comes due meanwhile
-# Removed: build cache not used for 7 days; untagged images; images no container uses that arrived here more than 14 days ago.
+# Removed: build cache not used for 48 hours; untagged images; images no container uses that arrived here more than 14 days ago.
 # Kept: every image a container (running or stopped) uses, every image named in manifests/, anything unreadable, and for each
 #   service built by us the version before each one in use. "Ours" = butler-iac/*, ghcr.io/william-dwe/*, and the compose service
 #   label, in case Docker still has an untagged older build. A rebuild with the same layers and config is not a version.
@@ -30,10 +30,13 @@ if [ -z "$dry" ]; then
   }
 fi
 
-free() { df -h --output=avail,pcent / | tail -1 | awk '{print $1 " (" $2 " used)"}'; }
+free() { df --output=source,avail / | awk '$1 ~ /^\/dev\// {print $2}'; }
+free_pretty() { df -h --output=avail,pcent / | tail -1 | awk '{print $1 " (" $2 " used)"}'; }
+GiB() { printf '%d GiB' "$1"; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-echo "free before: $(free)"
+before=$(free)
+echo "free before: $(free_pretty)"
 
 docker image ls -a -q --no-trunc | sort -u >"$tmp/image-ids"
 docker ps -a -q --no-trunc >"$tmp/container-ids"
@@ -130,11 +133,11 @@ if (tmp / "cache").exists():
     unit = {"B": 1, "kB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
     def old(age):  # Docker only prints e.g. "9 days ago"; weeks start at 14 days
         m = re.match(r"(\d+) (day|week|month|year)s", age)
-        return not age or bool(m and (m[2] != "day" or int(m[1]) >= 7))
+        return not age or bool(m and (m[2] != "day" or int(m[1]) >= 2))
     sizes = [float(m[1]) * unit[m[2]] for r in json.loads((tmp / "cache").read_text() or "[]") or []
              if r["InUse"] == r["Shared"] == "false" and r["CacheType"] not in ("internal", "frontend") and old(r["LastUsedSince"])
              and (m := re.match(r"([\d.]+)([kMGT]?B)$", r["Size"]))]
-    print(f"{len(sizes)} build cache records, up to {sum(sizes) / 1e9:.2f} GB")
+    print(f"{len(sizes)} build cache entries not used for 48 hours, up to {sum(sizes) / 1e9:.2f} GB")
 PY
 
 [ -z "$dry" ] || { echo "dry run: nothing removed"; exit 0; }
@@ -144,7 +147,10 @@ while read -r -a refs; do
   # Without --force Docker itself refuses an image that any container uses.
   docker image rm "${refs[@]}" >/dev/null || { echo "could not remove ${refs[*]}" >&2; rc=1; }
 done <"$tmp/plan"
-# Without --all, cache shared with kept images stays as well.
-docker builder prune --force --filter until=168h | tail -1 || rc=1
-echo "free after: $(free)"
+images_after=$(free)
+echo "images: freed $(GiB $((images_after - before))) across $(wc -l <"$tmp/plan") removals"
+freed=$(docker builder prune --force --all --filter until=48h) || { echo "$freed" >&2; rc=1; }
+after=$(free)
+echo "build cache: freed $(GiB $((after - images_after)))"
+echo "free after: $(free_pretty)"
 exit "$rc"
