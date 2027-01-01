@@ -4,7 +4,7 @@ name: butler
 # Needs BUTLER_* + WIKI_DIR in the environment (see gitops-pull-apply.sh).
 services:
   backend:
-    image: ghcr.io/william-dwe/butler-backend@sha256:92c6f285b7ec51fc8a1a81f231a61cab0a4619b0b6ecae01f47016a01baf11d4
+    image: ghcr.io/william-dwe/butler-backend@sha256:d16a9ae7fbef73fda1aa4cfe8e5f7e3e0571369bedac961350e35f309b86d0ff
     restart: unless-stopped
     user: "0:0"
     environment:
@@ -38,7 +38,7 @@ services:
       - app-network
 
   frontend:
-    image: ghcr.io/william-dwe/butler-frontend@sha256:fff4ee6a7f1b347e473f34e341830f37e12c7695815fc88f47ab60fc4c1a0d2d
+    image: ghcr.io/william-dwe/butler-frontend@sha256:22f632d4ec845a62ae62fb5397ccd00886b9c733a7607a339e1d77acbf8817c0
     restart: unless-stopped
     environment:
       BUTLER_API: http://backend:8765
