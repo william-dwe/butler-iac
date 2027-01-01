@@ -6,6 +6,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "docker-cleanup.sh"
 APPLY = ROOT / "scripts" / "gitops-pull-apply.sh"
 
+# Stateful: "image rm" follows Docker's containerd image store, where removing the last tag also drops the digest names.
 # Answers only the calls listed here; anything else exits 99, so a new docker call has to be added on purpose.
 FAKE_DOCKER = r"""#!/usr/bin/env python3
 import json, os, pathlib, sys
@@ -20,6 +21,21 @@ elif c == ["container", "inspect"]: print(json.dumps([x for x in s["containers"]
 elif c == ["system", "df"]: print(json.dumps(s["cache"]))
 elif c == ["image", "rm"]:
     if os.environ.get("FAKE_RM_FAIL", "-") in a: sys.exit("conflict")
+    repo = lambda x: x.split("@")[0] if "@" in x else x.rsplit(":", 1)[0]
+    bad = 0
+    for ref in a[2:]:
+        names = lambda i: set(i["RepoTags"]) | set(i["RepoDigests"])
+        img = next((i for i in s["images"] if ref == i["Id"] or ref in names(i)), None)
+        if not img: print("No such image:", ref, file=sys.stderr); bad = 1; continue
+        same = {n for n in names(img) if repo(n) == repo(ref)}
+        if ref == img["Id"]: gone = names(img)
+        elif "@" in ref or not any("@" not in n for n in same - {ref}): gone = same
+        else: gone = {ref}
+        if gone == names(img):
+            if any(c["Image"] == img["Id"] for c in s["containers"]): print("conflict: in use:", ref, file=sys.stderr); bad = 1; continue
+            s["images"].remove(img)
+        for k in ("RepoTags", "RepoDigests"): img[k] = [n for n in img[k] if n not in gone]
+    (t / "state.json").write_text(json.dumps(s)); sys.exit(bad)
 elif c == ["builder", "prune"]: print("Total: 0B")
 else: print("unexpected docker call", a, file=sys.stderr); sys.exit(99)
 """
@@ -31,6 +47,8 @@ def ago(days):
 
 
 def image(name, days, tags=(), digests=(), layers=None, created=None, service=None, cmd="run"):
+    # Docker lists repo@digest for every tagged image, also for one built here.
+    digests = list(digests) or sorted({t.rsplit(":", 1)[0] + "@sha256:" + name for t in tags})
     labels = {"com.docker.compose.project": "butler-iac", "com.docker.compose.service": service} if service else None
     return {"Id": "sha256:" + name, "RepoTags": list(tags), "RepoDigests": list(digests), "Size": 100_000_000,
             "Created": ago(days if created is None else created), "Metadata": {"LastTagTime": ago(days)},
@@ -68,6 +86,8 @@ class Base(unittest.TestCase):
         return r
 
     def removed(self): return sorted(ref for c in self.calls if c[:2] == ["image", "rm"] for ref in c[2:])
+
+    def left(self): return {i["Id"][7:] for i in json.loads((self.t / "state.json").read_text())["images"]}
 
     def changes(self): return [c for c in self.calls if not any(c[:len(r)] == r for r in READ_ONLY)]
 
@@ -117,27 +137,51 @@ class SelectionTest(Base):
         self.ok()
         self.assertEqual(self.removed(), [f"ghcr.io/william-dwe/{n}@sha256:1" for n in ("butler-backend", "butler-frontend", "portfolio")])
 
-    def test_hivestash_previous_build_is_kept_although_untagged(self):
-        s = "hivestash-web"
-        self.add(image("s1", 50, service=s), image("s2", 30, service=s), image("s3", 0, ["butler-iac/hivestash-web:local"], service=s))
-        self.containers.append(container("s3", "butler-iac/hivestash-web:local"))
-        self.ok()
-        self.assertEqual(self.removed(), ["sha256:s1"])
+    def test_hivestash_with_one_reused_tag_has_nothing_to_roll_back_to(self):
+        # A rebuild moves ":local" and Docker drops the old build at once, so only the current one is ever there.
+        self.add(image("s3", 0, ["butler-iac/hivestash:local"], service="hivestash-serve"))
+        self.containers.append(container("s3", "butler-iac/hivestash:local"))
+        self.assertIn("no older version of butler-iac/hivestash", self.ok().stdout)
+        self.assertEqual(self.removed(), [])
+
+    def test_hivestash_tagged_by_commit_keeps_the_previous_one(self):
+        r = "butler-iac/hivestash:"
+        self.add(image("s1", 60, [r + "local"], service="hivestash-serve"), image("s2", 40, [r + "c2"], service="hivestash-serve"),
+                 image("s3", 20, [r + "c3"], service="hivestash-serve"))
+        self.containers += [container("s3", r + "c3"), {**container("s3", r + "c3"), "Id": "committer"}]
+        self.assertNotIn("no older version", self.ok().stdout)
+        self.assertEqual(self.left(), {"base", "s2", "s3"})
 
     def test_identical_rebuild_does_not_count_as_the_previous_version(self):
-        s = "hivestash-web"
-        self.add(image("s1", 30, service=s), image("again", 1, service=s, layers=["same"]),
-                 image("s3", 0, ["butler-iac/hivestash-web:local"], service=s, layers=["same"]))
-        self.containers.append(container("s3", "butler-iac/hivestash-web:local"))
-        self.ok()
-        self.assertEqual(self.removed(), ["sha256:again"])
-
-    def test_after_a_rollback_both_neighbours_are_kept(self):
-        r = "butler-iac/hivellama:"
-        self.add(*[image(f"h{n}", days, [f"{r}c{n}"], service="hivellama") for n, days in ((1, 70), (2, 60), (3, 50), (4, 40), (5, 30))])
+        r = "butler-iac/hivellama:"  # e.g. a commit that only changes the readme
+        self.add(image("h1", 60, [r + "c1"]), image("h2", 40, [r + "c2"], layers=["same"]), image("h3", 20, [r + "c3"], layers=["same"]))
         self.containers.append(container("h3", r + "c3"))
         self.ok()
-        self.assertEqual(self.removed(), [r + "c1", r + "c4"])
+        self.assertEqual(self.left(), {"base", "h1", "h3"})
+
+    def five(self, **newest_arrival):
+        r = "butler-iac/hivellama:"
+        self.add(*[image(f"h{n}", newest_arrival.get(f"h{n}", days), [f"{r}c{n}"], created=days, service="hivellama")
+                   for n, days in ((1, 70), (2, 60), (3, 50), (4, 40), (5, 30))])
+        self.containers.append(container("h3", r + "c3"))
+
+    def test_stopped_container_on_a_newer_image_does_not_cost_the_running_one_its_previous(self):
+        self.five()
+        self.containers.append(container("h5", "butler-iac/hivellama:c5", running=False))
+        self.ok()
+        self.assertEqual(self.left(), {"base", "h2", "h3", "h4", "h5"})
+
+    def test_rolled_back_version_that_was_tagged_again_keeps_its_previous(self):
+        self.five(h3=0)  # every deploy run builds hivellama again, which renews the arrival time
+        self.ok()
+        self.assertIn("h2", self.left())
+        self.assertIn("h5", self.left())
+        self.assertNotIn("h1", self.left())
+
+    def test_after_a_rollback_both_neighbours_are_kept(self):
+        self.five()
+        self.ok()
+        self.assertEqual(self.left(), {"base", "h2", "h3", "h5"})
 
     def test_service_without_container_keeps_its_two_newest(self):
         r = "butler-iac/hivellama:"
@@ -168,6 +212,7 @@ class SelectionTest(Base):
         self.add(image("a", 90, ["vendor/a:1", "registry:5000/vendor/a:1"]))
         self.ok()
         self.assertEqual(self.removed(), ["registry:5000/vendor/a:1", "vendor/a:1"])
+        self.assertEqual(self.left(), {"base"})
 
 
 class SafetyTest(Base):
@@ -209,7 +254,7 @@ class SafetyTest(Base):
         self.assertEqual(self.calls, [])
 
     def test_docker_error_while_reading_removes_nothing(self):
-        for call in ("image ls", "image inspect", "container inspect"):
+        for call in ("ps -a", "image ls", "image inspect", "container inspect"):
             self.assertNotEqual(self.run_it(FAKE_FAIL=call).returncode, 0, call)
             self.assertEqual(self.changes(), [], call)
 
@@ -223,6 +268,18 @@ class SafetyTest(Base):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(len(self.changes()), 3)
         self.assertIn("free after:", r.stdout)
+
+    def test_failed_cache_prune_fails_the_run(self):
+        r = self.run_it(FAKE_FAIL="builder prune")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("free after:", r.stdout)
+
+    def test_broken_flock_is_not_reported_as_a_deploy(self):
+        self.tool("flock", "#!/bin/sh\nexit 71\n")
+        r = self.run_it()
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("deploy", r.stderr)
+        self.assertEqual(self.calls, [])
 
     def test_does_not_run_during_a_backup(self):
         r = self.run_it(FAKE_BACKUP="activating")
@@ -268,9 +325,39 @@ class DeployLockTest(Base):
         r = subprocess.run([str(APPLY)], env=env, capture_output=True, text=True, timeout=60)
         return r, (self.t / "calls").read_text()
 
-    def test_deploy_is_put_off_while_the_cleanup_runs(self):
+    def hold(self):
         fd = os.open(self.repo / ".git", os.O_RDONLY); self.addCleanup(os.close, fd)
         fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+
+    def test_deploy_skipped_for_two_hours_fails_then_counts_again(self):
+        fd, busy = self.hold(), pathlib.Path(f"{self.stamp}.busy")
+        self.assertEqual(self.apply()[0].returncode, 0)
+        for minutes, code in ((110, 0), (121, 1)):
+            past = datetime.datetime.now().timestamp() - minutes * 60
+            os.utime(busy, (past, past))
+            r, calls = self.apply()
+            self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        self.assertIn("2 hours", r.stderr)
+        self.assertEqual(calls, "")
+        self.assertEqual(self.apply()[0].returncode, 0, "one alert per two hours, not one per minute")
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        r, calls = self.apply()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("up -d", calls)
+        self.assertFalse(busy.exists())
+
+    def test_broken_or_missing_flock_does_not_stop_a_deploy(self):
+        for code in (1, 71, 127):
+            (self.t / "calls").write_text(""); self.stamp.unlink(missing_ok=True)
+            self.tool("flock", f"#!/bin/sh\nexit {code}\n")
+            r, calls = self.apply()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("without", r.stderr)
+            self.assertIn("up -d", calls)
+
+    def test_deploy_is_put_off_while_the_cleanup_runs(self):
+        self.hold()
         r, calls = self.apply()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("cleanup", r.stdout)

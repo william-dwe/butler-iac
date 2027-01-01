@@ -20,9 +20,23 @@ age=$(( $(date +%s) - last_ts ))
 interval=$full_interval
 [ "$last_status" = ok ] || interval=$retry_interval
 if [ -z "${GITOPS_FORCE:-}" ] && [ "$behind" -eq 0 ] && [ "$last_rev" = "$(git -C "$repo" rev-parse --short HEAD)" ] && [ "$age" -lt "$interval" ]; then exit 0; fi
-# Shared lock: docker-cleanup.sh takes it exclusively. Leaving before the stamp is written makes the next tick retry.
-exec 9<"$repo/.git"
-flock -sn 9 || { echo "docker cleanup is running; the deploy follows on the next run"; exit 0; }
+# Shared lock: docker-cleanup.sh takes it exclusively. Busy (75): leave before the stamp is written, so the next tick retries; after
+# 2 hours of that fail once (alert) and count again. Any other lock error: deploy without the lock.
+busy=$stamp.busy lock=0
+{ exec 9<"$repo/.git" && flock -sn -E 75 9; } || lock=$?
+if [ "$lock" -eq 75 ]; then
+  [ -e "$busy" ] || { mkdir -p "$(dirname "$busy")" && touch "$busy"; } || true
+  since=$(stat -c %Y "$busy") || since=0 # no marker possible: fail now rather than skip unseen
+  if [ $(($(date +%s) - since)) -ge 7200 ]; then
+    rm -f "$busy" || true
+    echo "deploys have been skipped for 2 hours: something still holds the cleanup lock on $repo/.git (see: fuser -v)" >&2
+    exit 1
+  fi
+  echo "docker cleanup is running; the deploy follows on the next run"
+  exit 0
+fi
+[ "$lock" -eq 0 ] || echo "warn: cleanup lock failed (exit $lock); deploying without it" >&2
+rm -f "$busy" || true
 echo "full apply: behind=$behind last_full=${age}s ago ($last_status)"
 mkdir -p "$(dirname "$stamp")"
 trap 'rc=$?; printf "%s %s %s\n" "$(date +%s)" "$([ $rc -eq 0 ] && echo ok || echo fail)" "$(git -C "$repo" rev-parse --short HEAD)" >"$stamp"' EXIT

@@ -4,8 +4,8 @@
 #   sudo systemctl start docker-cleanup   real run. Not by calling the script: only the unit holds back a backup that comes due meanwhile
 # Removed: build cache not used for 7 days; untagged images; images no container uses that arrived here more than 14 days ago.
 # Kept: every image a container (running or stopped) uses, every image named in manifests/, anything unreadable, and for each
-#   service built by us the version before the current one. "Ours" = butler-iac/*, ghcr.io/william-dwe/*, and the compose service
-#   label (hivestash reuses one tag, so its older builds have no name). A rebuild with the same layers and config is not a version.
+#   service built by us the version before each one in use. "Ours" = butler-iac/*, ghcr.io/william-dwe/*, and the compose service
+#   label, in case Docker still has an untagged older build. A rebuild with the same layers and config is not a version.
 # Age: Docker's image "until" filter reads the creation date, so an image built long ago but pulled yesterday looks old. Here age
 #   counts from the later of creation and last pull/build/tag on this host. For build cache, "until" already means last use.
 # Lock: flock on .git (a directory, so root and ubuntu can both open it). Deploys hold it shared, this script exclusive.
@@ -23,7 +23,11 @@ if [ -z "$dry" ]; then
     sleep "${CLEANUP_POLL:-30}"
   done
   exec 9<"$repo/.git"
-  flock -x -w "$wait" 9 || { echo "a deploy still holds the lock; not cleaning up" >&2; exit 1; }
+  flock -x -w "$wait" -E 75 9 || {
+    rc=$?
+    if [ "$rc" -eq 75 ]; then echo "a deploy still holds the lock; not cleaning up" >&2; else echo "flock failed (exit $rc); not cleaning up" >&2; fi
+    exit 1
+  }
 fi
 
 free() { df -h --output=avail,pcent / | tail -1 | awk '{print $1 " (" $2 " used)"}'; }
@@ -38,7 +42,7 @@ xargs -r docker image inspect <"$tmp/image-ids" >"$tmp/images"
 xargs -r docker container inspect <"$tmp/container-ids" >"$tmp/containers"
 [ -z "$dry" ] || docker system df -v --format '{{json .BuildCache}}' >"$tmp/cache"
 
-# Writes one line per image to remove to $tmp/plan: all its names, or its ID when it has none.
+# Writes one line per image to remove to $tmp/plan: its tags; without tags its digest names; without either its ID.
 python3 - "$tmp" "$repo" <<'PY'
 import collections, datetime, json, os, pathlib, re, sys
 tmp, repo = map(pathlib.Path, sys.argv[1:3])
@@ -65,7 +69,8 @@ for i in images:
     cfg = i.get("Config") or {}
     labels = cfg.get("Labels") or {}
     i["refs"] = sorted({r for r in (i.get("RepoTags") or []) + (i.get("RepoDigests") or []) if "<none>" not in r})
-    times = [stamp(i.get("Created")), stamp((i.get("Metadata") or {}).get("LastTagTime"))]
+    i["created"] = stamp(i.get("Created"))
+    times = [i["created"], stamp((i.get("Metadata") or {}).get("LastTagTime"))]
     i["time"] = max((t for t in times if t is not None), default=None)
     layers = (i.get("RootFS") or {}).get("Layers")
     i["version"] = json.dumps([layers, {k: v for k, v in cfg.items() if k != "Labels"}], sort_keys=True)
@@ -101,9 +106,15 @@ for name, members in sorted(families.items()):
     current = [i for i in members if i["Id"] in used] or members[:1]
     for i in current: keep.setdefault(i["Id"], f"current {name}")
     others = [i for i in members if i["version"] not in {c["version"] for c in current}]
-    older = [i for i in others if i["time"] <= current[0]["time"]]
-    for i in others[:1] + older[:1]:  # they differ only after a rollback; then keep both
-        keep.setdefault(i["Id"], f"previous {name}")
+    previous = others[:1]
+    # After a rollback "the one before" is ambiguous, so keep it for every image in use (also by a stopped container), both by
+    # arrival and by creation: a rebuild for the rollback renews the arrival time.
+    for c in current:
+        for key in ("time", "created"):
+            older = [i for i in others if None not in (i[key], c[key]) and i[key] <= c[key]]
+            previous += sorted(older, key=lambda i: i[key])[-1:]
+    for i in previous: keep.setdefault(i["Id"], f"previous {name}")
+    if not others and not name.startswith("service "): print(f"note   no older version of {name} here to roll back to")
 
 gone = [i for i in images if i["Id"] not in keep and (not i["refs"] or now - i["time"] > 14 * 86400)]
 show = lambda i: " ".join(i["refs"]) or i["Id"]
@@ -112,7 +123,8 @@ for i in images:
     if keep.get(i["Id"], "").startswith(("previous", "cannot", "container with")): print(f"keep   {show(i)} ({keep[i['Id']]})")
 for i in gone: print(f"remove {show(i)} (here since {day(i)}, {i['Size'] / 1e9:.2f} GB{'' if i['refs'] else ', untagged'})")
 print(f"{len(gone)} images, up to {sum(i['Size'] for i in gone) / 1e9:.2f} GB (layers shared with kept images stay)")
-(tmp / "plan").write_text("".join(" ".join(i["refs"] or [i["Id"]]) + "\n" for i in gone))
+# Removing the last tag also drops the digest names, so passing both would fail on the second.
+(tmp / "plan").write_text("".join(" ".join([r for r in i["refs"] if "@" not in r] or i["refs"] or [i["Id"]]) + "\n" for i in gone))
 
 if (tmp / "cache").exists():
     unit = {"B": 1, "kB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
