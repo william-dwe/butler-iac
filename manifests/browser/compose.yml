@@ -65,6 +65,9 @@ services:
     volumes:
       # Files the agent may attach to forms (resume, photo; repo job-apply-agent, assets/upload): playwright-mcp reads uploads from its own filesystem. Read-only.
       - /home/agentops/workspace/repos/job-apply-agent/assets/upload:/home/node/files:ro
+      # Same folder at its host path: a client that declares roots (Claude Code sends its working directory) may only upload from
+      # under that root, as a host path. Works for clients started in the main job-apply-agent checkout (the only one with the files).
+      - /home/agentops/workspace/repos/job-apply-agent/assets/upload:/home/agentops/workspace/repos/job-apply-agent/assets/upload:ro
     depends_on:
       - cdp-bridge
 
