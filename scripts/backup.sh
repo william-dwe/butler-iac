@@ -5,7 +5,8 @@
 # Primary repo is LOCAL (fast restores, same disk). If REMOTE_RESTIC_REPOSITORY is set (e.g. Cloudflare R2 via
 # ~/.config/butler-iac/backup.env, rendered by the backup role from Ansible Vault), new snapshots are also
 # `restic copy`'d there with the same retention: that is the disaster-recovery copy.
-# Last, and also when something above failed, backup-hivestash.sh saves the Hivestash notes as their own snapshot.
+# Last, and also when something above failed, backup-hivestash.sh saves the Hivestash notes as their own snapshot,
+# and after it backup-orca.sh the memories, items and chats of the Orca bots as another one.
 set -euo pipefail
 
 cfg=${BUTLER_IAC_CONFIG:-/home/ubuntu/.config/butler-iac}
@@ -18,19 +19,32 @@ tag=agent-state
 
 [ "$EUID" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 [ -s "$RESTIC_PASSWORD_FILE" ] || { echo "missing restic password file: $RESTIC_PASSWORD_FILE" >&2; exit 1; }
+# A restic that is killed leaves its lock, and then every later forget fails. Plain "unlock" removes only locks that are
+# stale (their process is gone, or older than 30 minutes), so a restic that somebody runs by hand keeps its own.
+unlock() {
+  local r
+  for r in "$RESTIC_REPOSITORY" ${REMOTE_RESTIC_REPOSITORY:+"$REMOTE_RESTIC_REPOSITORY"}; do
+    RESTIC_REPOSITORY=$r timeout -s INT -k 10 120 restic unlock >/dev/null 2>&1 || true # fails if there is no repository yet
+  done
+}
+unlock
 restic cat config >/dev/null 2>&1 || { echo "initialising repository $RESTIC_REPOSITORY"; restic init; }
 
-# Either part failing fails the run (and alerts), and neither keeps the other from running.
+# Any part failing fails the run (and alerts), and none keeps the others from running.
 local_repo=$RESTIC_REPOSITORY
 finish() {
-  local rc=$? hive=0
+  local rc=$? hive=0 orca=0
   trap - EXIT
   rm -rf "$stage" || rc=1
+  export RESTIC_REPOSITORY=$local_repo
+  [ "$rc" = 0 ] || unlock
   if [ -z "${stopped:-}" ]; then
-    RESTIC_REPOSITORY=$local_repo "$(dirname "$0")/backup-hivestash.sh" || hive=$?
-    echo "agent state: exit $rc; hivestash: exit $hive"
+    "$(dirname "$0")/backup-hivestash.sh" || { hive=$?; unlock; }
+    "$(dirname "$0")/backup-orca.sh" || { orca=$?; unlock; }
+    echo "agent state: exit $rc; hivestash: exit $hive; orca: exit $orca"
   fi
   [ "$rc" != 0 ] || rc=$hive
+  [ "$rc" != 0 ] || rc=$orca
   exit "$rc"
 }
 trap finish EXIT

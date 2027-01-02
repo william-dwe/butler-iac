@@ -175,7 +175,9 @@ A daily encrypted [restic](https://restic.net) backup of agent state runs from `
 - **Failure alerts:** `backup.service` has `OnFailure=backup-notify.service`, which sends a [Telegram message](#telegram-alerts) (no LLM involved) with the last log lines (token-shaped strings masked). If the failure looks like Google login trouble (`invalid_grant`, expired or revoked), the message also contains the OAuth relogin link and the exact command: `sudo scripts/gdrive-relogin.sh '<address from the browser bar>'`, then `sudo systemctl start backup.service`.
 - **Store the secrets in the vault (disaster recovery):** `scripts/vault-seed-backup.sh` (run as `ubuntu`) copies the restic password and the Drive client id/secret from the host into `ansible/group_vars/all/vault.yml` via `ansible-vault edit` without printing any value, then re-reads the vault to verify. `--dry-run` only reports, `--yes` skips the prompt, `--commit` commits locally. Idempotent.
 - **Run now / status:** `sudo systemctl start backup.service`; `journalctl -u backup.service`; `sudo restic -r /home/ubuntu/backups/restic -p ~/.config/butler-iac/backup.pass snapshots`.
+- **Locks:** a restic that is killed leaves its lock in the repository. `backup.sh` runs `restic unlock` on both repositories at its start and after a part that failed; that removes only locks whose process is gone or that are older than 30 minutes. `backup.service` stops with SIGINT, on which restic removes its lock itself.
 - **Hivestash:** `scripts/backup-hivestash.sh`, run by `backup.sh` at the end (also when the agent-state part failed), saves the notes repository and serve's approvals and proposals as a separate snapshot, tag `hivestash`, in the same two repositories with the same retention. See [Hivestash notes and approvals](#hivestash-notes-and-approvals).
+- **Orca bots:** `scripts/backup-orca.sh`, run by `backup.sh` after that, saves the bots' memories, items and chats as a third snapshot, tag `orca-bots`, in the same way. See [Orca bots: memories, items and chats](#orca-bots-memories-items-and-chats).
 - **Restore** (stop the affected containers first, restore into a scratch dir, then copy back):
 
 ```bash
@@ -232,6 +234,41 @@ rm -rf "$tmp"                # plain text
 ```
 
 Then check on the dashboard that notes, approved skills and waiting proposals are there, and delete `hivestash-db.before-restore`. A proposal decided after the snapshot waits again; decide on it once more.
+
+### Orca bots: memories, items and chats
+
+- **Saved** (an allow list in `scripts/backup-orca.sh` and `scripts/orca-data.py`; anything new stays out until it is added there):
+  - Memories: from `~/.orca/bots/<bot>` the files `SOUL.md`, `MEMORY.md`, `AGENTS.md`, `CLAUDE.md`, `bot.json` and the folders `memory`, `skills`, `import`; and `~/.config/orca/bot-memory-history`.
+  - The bots themselves: of Orca's profile (`profile-state.db`) only the lists of bots, folder workspaces, project groups, automations, projects and repositories, as `orca-records.json`.
+  - Items and work: `bot-items.sqlite`, `bot-work.sqlite` and `orchestration.db` in `~/.config/orca`.
+  - Chats: Claude's files in `~/.claude/projects` (chats, subagents, tool results, project memories), Orca's own record `agent-session-domain.db`, and attachments of usual kinds (pictures, documents, sound, video). Chats of OMP and Pi are in the agent-state snapshot (`.omp`, `.pi`). Codex had none on this server.
+- **Left out:** Orca's settings and connections (Slack, Linear, GitHub, shares), all sign-ins (`*.key`, `orca-e2ee-keypair.json`, `orca-devices.json`, `.credentials.json`, the secret store in `~/.orca`, hook and daemon tokens), `chat-scratch`, `agent-runtimes`, caches and logs. Files named like a sign-in are skipped inside the saved folders too, and columns and keys named like one (`launch_token`) are emptied or dropped. Of automations and the other lists, `env` and `headers` are dropped, and what looks like a sign-in in text (`--api-key x`, `API_KEY=x`, webhook addresses, `?sig=`) is replaced by `[removed]`, so put it back after a restore. What someone wrote into a chat or a memory is saved as it is.
+- **Databases** are copied with the online-backup API while Orca runs, as `agentops` and not as root. One that stays locked for a minute is left out of that snapshot.
+- **The run fails, and alerts,** if something is missing, is a link, or cannot be copied, or if files still cannot be read at a second try. The rest is saved with the tag `orca-bots-bad` instead of `orca-bots`. Bad snapshots do not count in the retention of the good ones; each new one removes those more than 7 days older than itself, so after the last bad night some stay. The other two parts are made in every case.
+- **Disk space:** needs three times the size of the databases, then the size of what is new, each plus 1 GiB free. Otherwise this part stops, saves nothing, and alerts.
+
+Restore in a root shell (`sudo -i`). `scripts/restore-orca.sh` changes files only as `agentops`. It checks the snapshot first, then moves what it replaces to `~/orca-before-restore.*`; delete that when all is well. If it fails before it changes anything, Orca is started again. If it fails half way, Orca stays stopped and the script says where the old files are.
+
+```bash
+export RESTIC_REPOSITORY=/home/ubuntu/backups/restic RESTIC_PASSWORD_FILE=/home/ubuntu/.config/butler-iac/backup.pass
+# From Drive instead: export RESTIC_REPOSITORY=rclone:gdrive:agent-state RCLONE_CONFIG=/home/ubuntu/.config/butler-iac/rclone.conf
+cd /home/ubuntu/services/butler-iac
+restic snapshots --tag orca-bots        # take the newest ID
+```
+
+**One bot's memory and its chats.** Close the bot's chats in Orca first. `NAME` is its folder in `~/.orca/bots`. This brings back chats that ran in the bot's own folder and only files that are missing; chats of its helpers are in other folders. Orca's own view of a chat and its list of bots are shared by all bots, and only the steps for all bots bring those back.
+
+```bash
+scripts/restore-orca.sh ID --bot NAME
+```
+
+**All bots, on a new server.** Install Orca, start it once and sign in to Claude. This stops Orca, replaces the databases, folders and lists above, and starts Orca again. Automations that were on are on again and may run at once.
+
+```bash
+scripts/restore-orca.sh ID
+```
+
+Then pair the devices, connect Slack, Linear and GitHub again, clone the repositories, and check in Orca that the bots, their items and their chats are there.
 
 ## Telegram alerts
 
