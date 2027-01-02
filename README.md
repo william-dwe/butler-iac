@@ -176,6 +176,7 @@ A daily encrypted [restic](https://restic.net) backup of agent state runs from `
 - **Store the secrets in the vault (disaster recovery):** `scripts/vault-seed-backup.sh` (run as `ubuntu`) copies the restic password and the Drive client id/secret from the host into `ansible/group_vars/all/vault.yml` via `ansible-vault edit` without printing any value, then re-reads the vault to verify. `--dry-run` only reports, `--yes` skips the prompt, `--commit` commits locally. Idempotent.
 - **Run now / status:** `sudo systemctl start backup.service`; `journalctl -u backup.service`; `sudo restic -r /home/ubuntu/backups/restic -p ~/.config/butler-iac/backup.pass snapshots`.
 - **Hivestash:** `scripts/backup-hivestash.sh`, run by `backup.sh` at the end (also when the agent-state part failed), saves the notes repository and serve's approvals and proposals as a separate snapshot, tag `hivestash`, in the same two repositories with the same retention. See [Hivestash notes and approvals](#hivestash-notes-and-approvals).
+- **Orca bots:** `scripts/backup-orca.sh`, run by `backup.sh` after that, saves the bots' memories, items and chats as a third snapshot, tag `orca-bots`, in the same way. See [Orca bots: memories, items and chats](#orca-bots-memories-items-and-chats).
 - **Restore** (stop the affected containers first, restore into a scratch dir, then copy back):
 
 ```bash
@@ -232,6 +233,83 @@ rm -rf "$tmp"                # plain text
 ```
 
 Then check on the dashboard that notes, approved skills and waiting proposals are there, and delete `hivestash-db.before-restore`. A proposal decided after the snapshot waits again; decide on it once more.
+
+### Orca bots: memories, items and chats
+
+- **Saved** (an allow list in `scripts/backup-orca.sh`; anything new stays out until it is added there):
+  - Memories: from `~/.orca/bots/<bot>` the files `SOUL.md`, `MEMORY.md`, `AGENTS.md`, `CLAUDE.md`, `bot.json` and the folders `memory`, `skills`, `import`; and `~/.config/orca/bot-memory-history`.
+  - Items and work: `bot-items.sqlite`, `bot-work.sqlite` and `orchestration.db` in `~/.config/orca`.
+  - Chats: Claude's files in `~/.claude/projects` (chats, subagents, tool results, project memories), Orca's own record `agent-session-domain.db`, and the files attached to chats, `agent-session-attachments`. Chats of OMP and Pi are in the agent-state snapshot (`.omp`, `.pi`). Codex had none on this server.
+- **Left out:** all sign-ins (`*.key`, `orca-e2ee-keypair.json`, `orca-devices.json`, `.credentials.json`, the secret store in `~/.orca`, hook and daemon tokens), `chat-scratch`, `agent-runtimes`, caches, logs, and `profiles`, because Orca's settings in there can hold keys. Files named like a sign-in are skipped inside the saved folders too, and columns named like one (`launch_token`) are emptied in the copy of a database. What someone wrote or pasted into a chat is saved as it is.
+- **Databases** are copied with the online-backup API while Orca runs. One that stays locked for a minute is left out of that snapshot.
+- **The run fails, and alerts,** if a database or folder is missing or cannot be copied, or if files still cannot be read at a second try. The rest is saved, with the extra tag `orca-bots-bad`, and no older snapshot is forgotten that night. The other two parts are made in every case.
+- **Disk space:** needs twice the size of the databases, then the size of what is new, each plus 1 GiB free. Otherwise this part stops, saves nothing, and alerts.
+
+Restore in a root shell (`sudo -i`). Take the newest snapshot without the tag `orca-bots-bad` (plain `latest` may be a bad one): `restic snapshots --tag orca-bots` with the same two `RESTIC_` settings lists them.
+
+**One bot's memory and its chats.** Close the bot's chats in Orca first. Chats are found by the folder they ran in, so this brings back those from the bot's own folder; chats of its helpers in other workspaces are in other folders of `~/.claude/projects`. Chat files that are still there are not touched. Orca's own view of a chat is in a database that all bots share, and only the steps for all bots bring that back.
+
+```bash
+export RESTIC_REPOSITORY=/home/ubuntu/backups/restic RESTIC_PASSWORD_FILE=/home/ubuntu/.config/butler-iac/backup.pass
+# From Drive instead: export RESTIC_REPOSITORY=rclone:gdrive:agent-state RCLONE_CONFIG=/home/ubuntu/.config/butler-iac/rclone.conf
+home=/home/agentops owner=agentops
+snapshot=ID                  # from the list
+bot=NAME                     # the name of its folder in ~/.orca/bots
+chats=.claude/projects/$(printf %s "$home/.orca/bots/$bot" | tr -c 'A-Za-z0-9' -)
+tmp=$(mktemp -d /var/tmp/orca-restore.XXXXXX)               # readable by root only
+restic restore "$snapshot" --target "$tmp" --include "$home/.orca/bots/$bot" --include "$home/$chats"
+from=$tmp$home
+
+# Memory. The folder there now is kept in ~/orca-before-restore.*; delete that when all is well.
+old=$(mktemp -d "$home/orca-before-restore.XXXXXX")
+[ ! -e "$home/.orca/bots/$bot" ] || mv "$home/.orca/bots/$bot" "$old/"
+mkdir -p "$home/.orca/bots"
+cp -a "$from/.orca/bots/$bot" "$home/.orca/bots/"
+chown -R "$owner:$owner" "$home/.orca/bots/$bot" "$old"
+
+# Chats: only files that are missing.
+if [ -d "$from/$chats" ]; then
+  mkdir -p "$home/$chats"
+  cp -a --update=none "$from/$chats/." "$home/$chats/"
+  chown -R "$owner:$owner" "$home/$chats"
+fi
+rm -rf "$tmp"                # plain text
+```
+
+**All bots, on a new server.** Install Orca and start it once, then sign in to Claude and pair the devices again, because sign-ins are not saved. These steps replace the databases and folders there now, and keep them in `~/orca-before-restore.*`.
+
+```bash
+export RESTIC_REPOSITORY=/home/ubuntu/backups/restic RESTIC_PASSWORD_FILE=/home/ubuntu/.config/butler-iac/backup.pass
+# From Drive instead: export RESTIC_REPOSITORY=rclone:gdrive:agent-state RCLONE_CONFIG=/home/ubuntu/.config/butler-iac/rclone.conf
+home=/home/agentops owner=agentops
+snapshot=ID                  # from the list
+tmp=$(mktemp -d /var/tmp/orca-restore.XXXXXX)               # readable by root only
+restic restore "$snapshot" --target "$tmp"
+systemctl stop orca-server.service
+
+old=$(mktemp -d "$home/orca-before-restore.XXXXXX")
+install -d -o "$owner" -g "$owner" -m 700 "$home/.orca" "$home/.claude" "$home/.config" "$home/.config/orca"
+for p in .orca/bots .claude/projects .config/orca/agent-session-attachments .config/orca/bot-memory-history; do
+  [ -e "$tmp$home/$p" ] || continue
+  [ ! -e "$home/$p" ] || mv "$home/$p" "$old/"
+  cp -a "$tmp$home/$p" "$home/$p"
+  chown -R "$owner:$owner" "$home/$p"
+done
+# Databases, each with its -wal and -shm: an old one of those would spoil the restored file.
+for p in "$tmp"/var/tmp/orca-backup-stage/*; do
+  f=${p##*/}
+  for end in "" -wal -shm; do
+    [ ! -e "$home/.config/orca/$f$end" ] || mv "$home/.config/orca/$f$end" "$old/"
+  done
+  install -o "$owner" -g "$owner" -m 600 "$p" "$home/.config/orca/$f"
+done
+chown -R "$owner:$owner" "$old"
+
+systemctl start orca-server.service
+rm -rf "$tmp"                # plain text
+```
+
+Then check in Orca that the bots, their items and their chats are there. `scripts/test_backup_orca.py` runs both sets of steps with made-up files, but a real Orca has never been started on restored ones. Orca keeps more about bots and workspaces in `profiles`, which is not saved, so a bot may have to be set up again; its name and id are in its `bot.json`.
 
 ## Telegram alerts
 
