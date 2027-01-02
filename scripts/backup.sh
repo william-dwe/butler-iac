@@ -5,6 +5,7 @@
 # Primary repo is LOCAL (fast restores, same disk). If REMOTE_RESTIC_REPOSITORY is set (e.g. Cloudflare R2 via
 # ~/.config/butler-iac/backup.env, rendered by the backup role from Ansible Vault), new snapshots are also
 # `restic copy`'d there with the same retention: that is the disaster-recovery copy.
+# Last, and also when something above failed, backup-hivestash.sh saves the Hivestash notes as their own snapshot.
 set -euo pipefail
 
 cfg=${BUTLER_IAC_CONFIG:-/home/ubuntu/.config/butler-iac}
@@ -12,15 +13,29 @@ cfg=${BUTLER_IAC_CONFIG:-/home/ubuntu/.config/butler-iac}
 export RESTIC_REPOSITORY=${RESTIC_REPOSITORY:-/home/ubuntu/backups/restic}
 export RESTIC_PASSWORD_FILE=${RESTIC_PASSWORD_FILE:-$cfg/backup.pass}
 home=${BACKUP_HOME:-/home/agentops}
-stage=/var/tmp/agent-backup-stage
+stage=${BACKUP_STAGE:-/var/tmp/agent-backup-stage}
 tag=agent-state
 
 [ "$EUID" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 [ -s "$RESTIC_PASSWORD_FILE" ] || { echo "missing restic password file: $RESTIC_PASSWORD_FILE" >&2; exit 1; }
 restic cat config >/dev/null 2>&1 || { echo "initialising repository $RESTIC_REPOSITORY"; restic init; }
 
+# Either part failing fails the run (and alerts), and neither keeps the other from running.
+local_repo=$RESTIC_REPOSITORY
+finish() {
+  local rc=$? hive=0
+  trap - EXIT
+  rm -rf "$stage" || rc=1
+  if [ -z "${stopped:-}" ]; then
+    RESTIC_REPOSITORY=$local_repo "$(dirname "$0")/backup-hivestash.sh" || hive=$?
+    echo "agent state: exit $rc; hivestash: exit $hive"
+  fi
+  [ "$rc" != 0 ] || rc=$hive
+  exit "$rc"
+}
+trap finish EXIT
+trap 'stopped=1; exit 143' TERM INT
 rm -rf "$stage"; mkdir -p -m 700 "$stage"
-trap 'rm -rf "$stage"' EXIT
 
 # Consistent copies of every SQLite DB under the backed-up roots; originals (and -wal/-shm) are then excluded.
 python3 - "$home" "$stage" <<'PY'

@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""scripts/backup.sh with its Hivestash part: real restic, throwaway repositories and password, made-up data, fakeroot for root."""
+import json, os, pathlib, re, shutil, subprocess, tempfile, threading, time, unittest
+
+SCRIPTS = pathlib.Path(__file__).resolve().parent
+GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+           "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+PROPOSAL = "skill-proposals/" + "ab" * 16 + ".json"
+# What serve keeps beside the approvals. Each holds this word, which must never reach a repository.
+SECRET = "made-up-signing-key"
+SECRET_FILES = ["private.db", "private.db-journal", "private.db-wal", "public.db", "approved-skills.json.lock",
+                "approved-skills.json.new", "skill-proposals/lock", "skill-proposals/" + "ab" * 16 + ".json.new", "later.key"]
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, env=GIT_ENV, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def files(root):
+    """Every file and link under root, with its content."""
+    return {str(p.relative_to(root)): os.readlink(p) if p.is_symlink() else p.read_bytes()
+            for p in sorted(root.rglob("*")) if p.is_symlink() or p.is_file()}
+
+
+@unittest.skipUnless(all(map(shutil.which, ("restic", "fakeroot", "git"))), "needs restic, fakeroot and git")
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.seed = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.seed.cleanup)
+        t = pathlib.Path(cls.seed.name)
+        write(t / "cfg/backup.pass", "made-up password\n")
+        env = {**os.environ, "RESTIC_PASSWORD_FILE": str(t / "cfg/backup.pass"), "RESTIC_CACHE_DIR": str(t / "cache")}
+        subprocess.run(["restic", "init", "-q", "-r", str(t / "local")], env=env, check=True)
+        subprocess.run(["restic", "init", "-q", "-r", str(t / "drive"), "--from-repo", str(t / "local"), "--from-password-file",
+                        str(t / "cfg/backup.pass"), "--copy-chunker-params"], env=env, check=True)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.t = t = pathlib.Path(tmp.name)
+        shutil.copytree(self.seed.name, t, dirs_exist_ok=True)
+        write(t / "cfg/backup.env", f"REMOTE_RESTIC_REPOSITORY={t}/drive\n")
+        self.home, self.db, self.state, self.pwned = t / "home", t / "db", t / "state", t / "pwned"
+        for d in (".hermes", ".omp", ".pi", "workspace", "data", "services"):
+            write(self.home / d / "file.txt", f"agent {d}\n")
+
+        self.db.mkdir()
+        git(self.db, "init", "-q", "-b", "main")
+        write(self.db / ".gitignore", ".env\n.env.*\n")
+        write(self.db / "wiki/tea.md", "Tea v1\n")
+        git(self.db, "add", "."); git(self.db, "commit", "-q", "-m", "one")
+        write(self.db / "wiki/tea.md", "Tea v2\n")
+        git(self.db, "commit", "-q", "-a", "-m", "two")
+        write(self.db / "wiki/tea.md", "Tea v3, not committed\n")
+        write(self.db / "wiki/staged.md", "staged only\n"); git(self.db, "add", "wiki/staged.md")
+        write(self.db / "inbox/01.md", "captured, untracked: plum-lantern-teapot\n")
+        write(self.db / "inbox/01.md.meta.json", '{"source": "test"}')
+        write(self.db / ".env", SECRET)
+        write(t / "outside/private.txt", "outside-the-database\n")
+        (self.db / "wiki/link.md").symlink_to(t / "outside/private.txt")
+        (self.db / "wiki/linkdir").symlink_to(t / "outside")
+
+        write(self.state / "approved-skills.json", '{"tea-making": {"Version": "v1"}}\n')
+        write(self.state / PROPOSAL, '{"Name": "coffee-making"}')
+        for name in SECRET_FILES:
+            write(self.state / name, SECRET)
+        self.env = {**os.environ, "BUTLER_IAC_CONFIG": str(t / "cfg"), "RESTIC_REPOSITORY": str(t / "local"),
+                    "RESTIC_CACHE_DIR": str(t / "cache"), "BACKUP_HOME": str(self.home), "BACKUP_STAGE": str(t / "stage-agent"),
+                    "HIVESTASH_DB": str(self.db), "HIVESTASH_STATE_DIR": str(self.state),
+                    "HIVESTASH_STAGE": str(t / "stage-hivestash"), "HIVESTASH_WAIT": "2"}
+
+    def backup(self, fails="", script="backup.sh", **env):
+        """fails: it must fail, and say this. script="backup-hivestash.sh" runs that part alone, as backup.sh would."""
+        r = subprocess.run(["fakeroot", str(SCRIPTS / script)], capture_output=True, text=True, timeout=120,
+                           env={**self.env, "RESTIC_PASSWORD_FILE": str(self.t / "cfg/backup.pass"), **env})
+        self.out = r.stdout + r.stderr
+        self.assertEqual(r.returncode != 0, bool(fails), self.out)
+        self.assertIn(fails, self.out)
+        self.assertFalse((self.t / "stage-hivestash").exists(), "the plain copy was left behind")
+        for name in ("tea.md", "01.md", "teapot", SECRET):  # the end of the log goes to Telegram
+            self.assertNotIn(name, self.out)
+
+    def restic(self, repo, *args):
+        env = {**self.env, "RESTIC_PASSWORD_FILE": str(self.t / "cfg/backup.pass")}
+        return subprocess.run(["restic", "-r", str(self.t / repo), *args], env=env, capture_output=True, text=True, check=True).stdout
+
+    def snapshots(self, repo, tag):
+        return json.loads(self.restic(repo, "snapshots", "--json", "--tag", tag) or "[]") or []
+
+    def restore(self, repo="local"):
+        target = pathlib.Path(tempfile.mkdtemp(dir=self.t))
+        self.restic(repo, "restore", "latest", "--tag", "hivestash", "--target", str(target))
+        root = target / str(self.t / "stage-hivestash").lstrip("/")
+        self.assertEqual(sorted(p.name for p in root.iterdir()), ["notes", "state"])
+        return root
+
+    def assertAgentStateSaved(self):
+        for repo in ("local", "drive"):
+            self.assertEqual(len(self.snapshots(repo, "agent-state")), 1, repo)
+            self.assertIn(f"{self.home}/data/file.txt", self.restic(repo, "ls", "latest", "--tag", "agent-state"))
+
+    def assertNothingSaved(self):
+        for repo in ("local", "drive"):
+            self.assertEqual(self.snapshots(repo, "hivestash"), [], repo)
+
+
+class GoodRun(Base):
+    def test_restores_everything_from_both_repositories_and_nothing_secret(self):
+        before, state_before = files(self.db), files(self.state)
+        self.backup()
+        self.assertAgentStateSaved()
+        self.assertEqual(files(self.db), before)
+        self.assertEqual(files(self.state), state_before)
+        expected = {k: v for k, v in before.items() if k != ".env"}
+        for repo in ("local", "drive"):
+            with self.subTest(repo):
+                root = self.restore(repo)
+                notes = root / "notes"
+                self.assertEqual(files(notes), expected)
+                self.assertEqual(files(root / "state"), {k: state_before[k] for k in ("approved-skills.json", PROPOSAL)})
+                git(notes, "fsck", "--full", "--strict")
+                self.assertEqual(git(notes, "log", "--format=%s"), "two\none")
+                self.assertEqual(git(notes, "show", "HEAD~1:wiki/tea.md"), "Tea v1")
+                self.assertEqual(git(notes, "status", "--porcelain", "-uall"), git(self.db, "status", "--porcelain", "-uall"))
+                self.assertTrue((notes / "wiki/link.md").is_symlink() and (notes / "wiki/linkdir").is_symlink())
+                listing = self.restic(repo, "ls", "latest", "--tag", "hivestash")
+                for name in [".env", *SECRET_FILES]:
+                    self.assertNotRegex(listing, rf"(?m)/{re.escape(name)}$")
+                raw = b"".join(p.read_bytes() for p in (self.t / repo).rglob("*") if p.is_file())
+                for word in (b"plum-lantern-teapot", b"tea-making", b"approved-skills", b"inbox"):
+                    self.assertNotIn(word, raw)
+
+    def test_git_settings_and_hooks_of_the_notes_never_run(self):
+        run = f"touch {self.pwned}"
+        for hook in ("pre-commit", "post-checkout", "post-index-change", "reference-transaction", "pre-auto-gc"):
+            write(self.db / ".git/hooks" / hook, f"#!/bin/sh\n{run}\n")
+            (self.db / ".git/hooks" / hook).chmod(0o755)
+        write(self.t / "more.cfg", f'[core]\n\tfsmonitor = "{run}"\n')
+        with open(self.db / ".git/config", "a") as f:
+            f.write(f'[include]\n\tpath = {self.t}/more.cfg\n[core]\n\tfsmonitor = "{run}"\n\tpager = "{run}"\n\tsshCommand = "{run}"\n'
+                    f'[filter "x"]\n\tclean = "{run}"\n\tsmudge = "{run}"\n[alias]\n\tfsck = "!{run}"\n')
+        write(self.db / ".gitattributes", "* filter=x\n")
+        self.backup(script="backup-hivestash.sh")
+        self.assertFalse(self.pwned.exists())
+
+    def test_no_approvals_and_proposals_yet(self):
+        (self.state / "approved-skills.json").unlink()
+        shutil.rmtree(self.state / "skill-proposals")
+        self.backup(script="backup-hivestash.sh")
+        self.assertIn("no approved-skills.json", self.out)
+        self.assertEqual(files(self.restore() / "state"), {})
+
+    def test_files_that_change_during_the_copy(self):
+        names = ["first.txt"] + [f"many/{n}.txt" for n in range(400)]
+        for n in names:
+            write(self.db / n, "old")
+        changed = threading.Event()
+
+        def change():
+            while not (self.t / "stage-hivestash/notes/first.txt").exists():
+                time.sleep(0.001)
+            for n in names:
+                (self.db / n).write_text("new")
+            changed.set()
+        t = threading.Thread(target=change, daemon=True)
+        t.start()
+        self.backup(script="backup-hivestash.sh", HIVESTASH_WAIT="30")
+        self.assertTrue(changed.is_set())
+        notes = self.restore() / "notes"
+        self.assertEqual({(notes / n).read_text() for n in names}, {"new"})
+
+    def test_waits_for_a_commit_in_progress(self):  # index.lock there, committed, not yet in place; see hivestashdb_commit.go
+        git(self.db, "commit", "-q", "-a", "-m", "three")
+        write(self.db / ".git/index.lock", '{"Writer":"hivestash","Changes":[]}')
+        note = self.db / "wiki/tea.md"
+        note.rename(self.db / "wiki/.hivestash-new-0")
+
+        def finish():
+            (self.db / "wiki/.hivestash-new-0").rename(note)
+            (self.db / ".git/index.lock").unlink()
+        timer = threading.Timer(3, finish)
+        timer.start(); self.addCleanup(timer.join)
+        self.backup(script="backup-hivestash.sh", HIVESTASH_WAIT="30")
+        notes = self.restore() / "notes"
+        self.assertFalse((notes / ".git/index.lock").exists())
+        self.assertEqual((notes / "wiki/tea.md").read_text().strip(), git(notes, "show", "HEAD:wiki/tea.md"))
+
+
+class BadRun(Base):
+    def test_no_notes(self):
+        shutil.rmtree(self.db)
+        self.backup(fails="hivestash notes: No such file")
+        self.assertAgentStateSaved(); self.assertNothingSaved()
+
+    def test_no_state(self):
+        shutil.rmtree(self.state)
+        self.backup(fails="hivestash state: No such file", script="backup-hivestash.sh")
+        self.assertNothingSaved()
+
+    def test_empty_state_volume(self):  # a volume recreated under another name: "nothing there" must not pass for "backed up"
+        shutil.rmtree(self.state); self.state.mkdir()
+        self.backup(fails="no private.db", script="backup-hivestash.sh")
+        self.assertNothingSaved()
+
+    def test_copy_fails_part_way(self):
+        (self.db / "wiki/staged.md").chmod(0)
+        self.backup(fails="hivestash notes: Permission denied")
+        self.assertAgentStateSaved(); self.assertNothingSaved()
+
+    def test_links_in_place_of_what_is_backed_up(self):
+        link, folder = "a link stands where", "not a folder"
+        for path, why in ((self.state / "approved-skills.json", link), (self.state / "skill-proposals", link),
+                          (self.db / ".git/objects", link), (self.db / ".git", link), (self.db, folder)):
+            with self.subTest(path.name):
+                real = path.with_name("moved-away")
+                path.rename(real); path.symlink_to(real)
+                self.backup(fails=why, script="backup-hivestash.sh")
+                self.assertNothingSaved()
+                path.unlink(); real.rename(path)
+
+    def test_lock_that_stays_is_saved_with_its_journal_but_reported(self):
+        journal = '{"Writer":"hivestash","Changes":[]}'
+        write(self.db / ".git/index.lock", journal)
+        self.backup(fails="a Git lock stayed")
+        self.assertAgentStateSaved()
+        self.assertEqual((self.db / ".git/index.lock").read_text(), journal)
+        self.assertEqual((self.restore("drive") / "notes/.git/index.lock").read_text(), journal)
+
+    def test_damaged_history_is_saved_but_reported_and_old_snapshots_stay(self):
+        self.backup(script="backup-hivestash.sh")
+        blob = git(self.db, "rev-parse", "HEAD~1:wiki/tea.md")
+        (self.db / ".git/objects" / blob[:2] / blob[2:]).unlink()
+        self.backup(fails="git fsck found damage", script="backup-hivestash.sh")
+        self.assertEqual(len(self.snapshots("local", "hivestash")), 2)  # forget would keep one a day
+
+    def test_history_kept_elsewhere(self):
+        write(self.db / ".git/objects/info/alternates", "/somewhere/else\n")
+        self.backup(fails="history is in another folder", script="backup-hivestash.sh")
+        self.assertNothingSaved()
+
+    def test_hivestash_is_saved_when_agent_state_fails(self):
+        shutil.rmtree(self.home / "data")
+        (self.home / "workspace/file.txt").chmod(0)
+        self.backup(fails="agent state: exit 3; hivestash: exit 0")
+        self.restore("drive")
+
+    def test_drive_fails(self):
+        shutil.rmtree(self.t / "drive"); write(self.t / "drive", "not a repository")
+        self.backup(fails="hivestash: exit 1")
+        self.assertEqual(len(self.snapshots("local", "agent-state")), 1)
+        self.restore("local")
+
+
+if __name__ == "__main__":
+    unittest.main()
