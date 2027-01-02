@@ -46,7 +46,7 @@ class EnvSetApiTest(unittest.TestCase):
         self.assertEqual(api.allowed_keys(self.repo), ["FOO_KEY", "BAR_KEY"])
 
     def test_set_encrypts_and_commits_only_env(self):
-        code, msg = api.set_key("FOO_KEY", 'p@ss "w0rd" $x', self.repo)
+        code, msg = api.set_key("FOO_KEY", 'p@ss (w0rd) #x', self.repo)
         self.assertEqual(code, 200, msg)
         after = (self.repo / ".env").read_text()
         self.assertIn('FOO_KEY="encrypted:', after)
@@ -85,6 +85,22 @@ class EnvSetApiTest(unittest.TestCase):
             self.assertEqual(api.set_key(key, value, self.repo)[0], 400, (key, value))
         self.assertEqual((self.repo / ".env").read_text(), self.before)
 
+    def test_rejects_unsupported_characters_with_a_fixed_message(self):
+        messages = set()
+        for value in ("abc$def", "abc`def", 'abc"def', "abc'def", "abc\\def", "encrypted:abcdef"):
+            code, msg = api.set_key("FOO_KEY", value, self.repo)
+            self.assertEqual(code, 400, value)
+            self.assertNotIn("def", msg)
+            messages.add(msg)
+        self.assertEqual(len(messages), 1)
+        self.assertEqual((self.repo / ".env").read_text(), self.before)
+        self.assertEqual(self.git_out("log", "--format=%s").split(), ["init"])
+
+    def test_accepts_other_punctuation(self):
+        for value in ("!#%&()*+,-./:;<=>?@[]^_{|}~ x", "{me@example.com: [a, b], you@example.com: [c]}",
+                      "https://example.com/a?b=c&d=%20#e", "not encrypted: abc"):
+            self.assertEqual(api.set_key("FOO_KEY", value, self.repo)[0], 200, value)
+
     def serve(self):
         os.environ.update(BUTLER_LOGIN=LOGIN, BUTLER_WEB_ORIGIN=ORIGIN)
         api.REPO = self.repo
@@ -112,6 +128,8 @@ class EnvSetApiTest(unittest.TestCase):
         self.assertEqual(self.call(port, "POST", "/_env/set", **{**post, "Origin": "https://evil.com"})[0], 403)
         self.assertEqual(self.call(port, "POST", "/_env/set", **{**post, "Content-Type": "text/plain"})[0], 403)
         self.assertEqual((self.repo / ".env").read_text(), self.before)
+        status, body = self.call(port, "POST", "/_env/set", **{**post, "body": {"key": "FOO_KEY", "value": "a$b"}})
+        self.assertEqual((status, body), (400, {"ok": False, "message": api.UNSUPPORTED}))  # the page shows `message`
         status, body = self.call(port, "POST", "/_env/set", **post)
         self.assertEqual((status, body["ok"]), (200, True))
         self.assertEqual(self.call(port, "GET", "/_env/keys")[1][0], {"key": "FOO_KEY", "set": True})

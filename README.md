@@ -158,6 +158,8 @@ To add or rotate a secret, an administrator with the encrypted `.env` checked ou
 dotenvx set SOME_KEY 'the-value' -f .env
 ```
 
+Use a value without `$`, backticks, quotes and backslashes that does not start with `encrypted:`, so that it arrives exactly as entered; the Secrets page refuses anything else.
+
 This re-encrypts in place using the public key already embedded in `.env`'s header; it does not require the private key and does not decrypt anything else in the file. Commit the updated ciphertext normally, then request an approved `scripts/dotenv-env.sh render` run on the VPS. Keep `TAILSCALE_IP`, `BUTLER_ORIGIN`, and `BUTLER_WEB_ORIGIN` out of manual edits; the renderer supplies them from live host state.
 
 To inspect decrypted values locally (admin only, never for agents):

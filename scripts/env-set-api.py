@@ -15,6 +15,8 @@ from urllib.parse import urlparse
 REPO = pathlib.Path(os.environ.get("ENV_API_REPO") or pathlib.Path(__file__).resolve().parent.parent)
 # Rendered by dotenv-env.sh or owned by dotenvx: never settable from here.
 DENY = {"DOTENV_PUBLIC_KEY", "TAILSCALE_IP", "BUTLER_ORIGIN", "BUTLER_WEB_ORIGIN"}
+# dotenvx and Compose give these characters (and the prefix) a meaning of their own, so a value with them would not arrive as entered.
+UNSUPPORTED = "not saved: the value must not contain $ ` \" ' or \\, and must not start with encrypted:. Use a value without them."
 GIT_ID = ["-c", "user.name=Ubuntu", "-c", "user.email=ubuntu@localhost.localdomain"]
 
 
@@ -33,6 +35,8 @@ def set_key(key, value, repo=REPO):
         return 400, "key is not in .env.example (or is rendered/reserved)"
     if not isinstance(value, str) or not 1 <= len(value) <= 4096 or re.search(r"[\x00-\x1f\x7f]", value):
         return 400, "value must be 1-4096 chars, single line"
+    if re.search(r"[$`\"'\\]", value) or value.startswith("encrypted:"):
+        return 400, UNSUPPORTED
     # ponytail: dotenvx has no stdin mode, so the value sits in argv for ~100ms (readable via /proc by other local users).
     run = subprocess.run(["dotenvx", "set", "-f", ".env", key, "--", value], cwd=repo, capture_output=True, timeout=20)
     if run.returncode:
