@@ -1,7 +1,10 @@
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -9,6 +12,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 from http.server import HTTPServer
 
 SCRIPT = pathlib.Path(__file__).with_name("env-set-api.py")
@@ -46,7 +50,7 @@ class EnvSetApiTest(unittest.TestCase):
         self.assertEqual(api.allowed_keys(self.repo), ["FOO_KEY", "BAR_KEY"])
 
     def test_set_encrypts_and_commits_only_env(self):
-        code, msg = api.set_key("FOO_KEY", 'p@ss "w0rd" $x', self.repo)
+        code, msg = api.set_key("FOO_KEY", 'p@ss (w0rd) #x', self.repo)
         self.assertEqual(code, 200, msg)
         after = (self.repo / ".env").read_text()
         self.assertIn('FOO_KEY="encrypted:', after)
@@ -85,6 +89,58 @@ class EnvSetApiTest(unittest.TestCase):
             self.assertEqual(api.set_key(key, value, self.repo)[0], 400, (key, value))
         self.assertEqual((self.repo / ".env").read_text(), self.before)
 
+    def test_rejects_unsupported_characters_with_a_fixed_message(self):
+        messages = set()
+        for value in ("abc$def", "abc`def", 'abc"def', "abc'def", "abc\\def", "encrypted:abcdef"):
+            code, msg = api.set_key("FOO_KEY", value, self.repo)
+            self.assertEqual(code, 400, value)
+            self.assertNotIn("def", msg)
+            messages.add(msg)
+        self.assertEqual(len(messages), 1)
+        self.assertEqual((self.repo / ".env").read_text(), self.before)
+        self.assertEqual(self.git_out("log", "--format=%s").split(), ["init"])
+
+    def test_accepts_other_punctuation(self):
+        for value in ("!#%&()*+,-./:;<=>?@[]^_{|}~ x", "{me@example.com: [a, b], you@example.com: [c]}",
+                      "https://example.com/a?b=c&d=%20#e", "not encrypted: abc"):
+            self.assertEqual(api.set_key("FOO_KEY", value, self.repo)[0], 200, value)
+
+    def test_rejects_invalid_unicode(self):
+        for value in ("a\ud800b", "a\udcffb", "\udfff"):
+            self.assertEqual(api.set_key("FOO_KEY", value, self.repo)[0], 400, ascii(value))
+        self.assertEqual((self.repo / ".env").read_text(), self.before)
+        self.assertEqual(api.set_key("FOO_KEY", "caf\u00e9 \U0001f600", self.repo)[0], 200)
+
+    def test_caddyfile_keys_take_one_plain_word(self):
+        (self.repo / ".env.example").write_text("FOO_KEY=x\nBUTLER_LOGIN=x\nPUBLIC_BIND_IP=\n")
+        for key in ("BUTLER_LOGIN", "PUBLIC_BIND_IP"):
+            for value in ("a{b", "a}b", "a b", " ab", "ab ", "a\u00a0b", "#ab", "<<ab", "a,b", "a/b", "caf\u00e9"):
+                code, msg = api.set_key(key, value, self.repo)
+                self.assertEqual((code, msg), (400, api.UNSUPPORTED_CADDY), (key, value))
+        self.assertEqual((self.repo / ".env").read_text(), self.before)
+        for key, value in (("BUTLER_LOGIN", "Me_1.x+y%z-w@example.com"), ("PUBLIC_BIND_IP", "192.0.2.1"), ("PUBLIC_BIND_IP", "2001:db8::1")):
+            self.assertEqual(api.set_key(key, value, self.repo)[0], 200, value)
+        self.assertEqual(api.set_key("FOO_KEY", "{a: [b, c]}", self.repo)[0], 200)
+
+    def test_caddyfile_key_list_is_complete(self):
+        root = SCRIPT.parent.parent
+        used = set(re.findall(r"\{\$([A-Z0-9_]+)", (root / "manifests/caddy/Caddyfile").read_text()))
+        self.assertEqual(used & set(api.allowed_keys(root)), api.CADDYFILE_KEYS)
+
+    def test_failed_dotenvx_run_gives_a_fixed_answer(self):
+        port = self.serve()
+        post = dict(body={"key": "FOO_KEY", "value": "made-up-value"}, Origin=ORIGIN, **{"Content-Type": "application/json"})
+        for error in (subprocess.TimeoutExpired(["dotenvx", "set", "made-up-value"], 20), OSError("made-up-value"), ValueError("made-up-value")):
+            output = io.StringIO()
+            with mock.patch.object(api.subprocess, "run", side_effect=error), \
+                    contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                try:
+                    answer = self.call(port, "POST", "/_env/set", **post)
+                except OSError:
+                    answer = "connection dropped"
+            self.assertEqual(answer, (500, {"ok": False, "message": "dotenvx set failed or took too long; try again"}))
+            self.assertNotIn("made-up-value", output.getvalue())
+
     def serve(self):
         os.environ.update(BUTLER_LOGIN=LOGIN, BUTLER_WEB_ORIGIN=ORIGIN)
         api.REPO = self.repo
@@ -112,6 +168,8 @@ class EnvSetApiTest(unittest.TestCase):
         self.assertEqual(self.call(port, "POST", "/_env/set", **{**post, "Origin": "https://evil.com"})[0], 403)
         self.assertEqual(self.call(port, "POST", "/_env/set", **{**post, "Content-Type": "text/plain"})[0], 403)
         self.assertEqual((self.repo / ".env").read_text(), self.before)
+        status, body = self.call(port, "POST", "/_env/set", **{**post, "body": {"key": "FOO_KEY", "value": "a$b"}})
+        self.assertEqual((status, body), (400, {"ok": False, "message": api.UNSUPPORTED}))  # the page shows `message`
         status, body = self.call(port, "POST", "/_env/set", **post)
         self.assertEqual((status, body["ok"]), (200, True))
         self.assertEqual(self.call(port, "GET", "/_env/keys")[1][0], {"key": "FOO_KEY", "set": True})

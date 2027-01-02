@@ -15,6 +15,11 @@ from urllib.parse import urlparse
 REPO = pathlib.Path(os.environ.get("ENV_API_REPO") or pathlib.Path(__file__).resolve().parent.parent)
 # Rendered by dotenv-env.sh or owned by dotenvx: never settable from here.
 DENY = {"DOTENV_PUBLIC_KEY", "TAILSCALE_IP", "BUTLER_ORIGIN", "BUTLER_WEB_ORIGIN"}
+# dotenvx and Compose give these characters (and the prefix) a meaning of their own, so a value with them would not arrive as entered.
+UNSUPPORTED = "not saved: the value must not contain $ ` \" ' or \\, and must not start with encrypted:. Use a value without them."
+# These land in the text of manifests/caddy/Caddyfile, where many characters are syntax. A test keeps the list complete.
+CADDYFILE_KEYS = {"BUTLER_LOGIN", "PUBLIC_BIND_IP"}
+UNSUPPORTED_CADDY = "not saved: the value for this key may contain only letters (a-z), digits and . _ % + @ : -"
 GIT_ID = ["-c", "user.name=Ubuntu", "-c", "user.email=ubuntu@localhost.localdomain"]
 
 
@@ -31,12 +36,19 @@ def set_key(key, value, repo=REPO):
     """Returns (http_status, message). Never echoes the value."""
     if key not in allowed_keys(repo):
         return 400, "key is not in .env.example (or is rendered/reserved)"
-    if not isinstance(value, str) or not 1 <= len(value) <= 4096 or re.search(r"[\x00-\x1f\x7f]", value):
-        return 400, "value must be 1-4096 chars, single line"
+    if not isinstance(value, str) or not 1 <= len(value) <= 4096 or re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", value):
+        return 400, "value must be 1-4096 valid characters, single line"
+    if re.search(r"[$`\"'\\]", value) or value.startswith("encrypted:"):
+        return 400, UNSUPPORTED
+    if key in CADDYFILE_KEYS and not re.fullmatch(r"[A-Za-z0-9._%+@:-]+", value):
+        return 400, UNSUPPORTED_CADDY
     # ponytail: dotenvx has no stdin mode, so the value sits in argv for ~100ms (readable via /proc by other local users).
-    run = subprocess.run(["dotenvx", "set", "-f", ".env", key, "--", value], cwd=repo, capture_output=True, timeout=20)
-    if run.returncode:
-        return 500, "dotenvx set failed"
+    try:
+        saved = subprocess.run(["dotenvx", "set", "-f", ".env", key, "--", value], cwd=repo, capture_output=True, timeout=20).returncode == 0
+    except Exception:  # the exception text can hold the whole command line, so drop it
+        saved = False
+    if not saved:
+        return 500, "dotenvx set failed or took too long; try again"
     # Commit only .env: the checkout has unrelated uncommitted work. The value in .env is dotenvx-encrypted, so pushing it to the public origin is safe.
     commit = subprocess.run(["git", *GIT_ID, "commit", "-q", "-m", f"env: set {key}", "--only", "--", ".env"],
                             cwd=repo, capture_output=True, timeout=20)
