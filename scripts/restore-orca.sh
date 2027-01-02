@@ -13,8 +13,14 @@ snapshot=$1 bot=${3:-}
 [ $# = 1 ] || [[ $bot =~ ^[a-z0-9-]+$ ]] || { echo "no such bot" >&2; exit 1; }
 
 tmp=$(mktemp -d "${TMPDIR:-/var/tmp}/orca-restore.XXXXXX") # readable by root only: plain text
-stopped=
-finish() { rm -rf "$tmp"; [ -z "$stopped" ] || systemctl start orca-server.service; }
+stopped= half=
+finish() {
+  rm -rf "$tmp"
+  if [ -n "$half" ]; then echo "The restore stopped half way. What it had already replaced is in ~/orca-before-restore.* (the newest)." >&2; fi
+  if [ -n "$stopped" ] && [ -n "$half" ]; then
+    echo "Orca was not started. Run this again, or move the old files back; then: systemctl start orca-server.service" >&2
+  elif [ -n "$stopped" ]; then systemctl start orca-server.service; fi
+}
 trap finish EXIT
 trap 'exit 143' TERM INT
 
@@ -38,4 +44,7 @@ fi
 parts=()
 for p in .orca .claude .config; do [ ! -d "$tmp/all$home/$p" ] || parts+=("$p"); done
 [ -n "$bot" ] || parts+=(-C "$tmp" databases)
-tar -cf - -C "$tmp/all$home" "${parts[@]}" | as_owner python3 -I -c "$program" restore "$home" "$bot"
+half=1 code=0
+tar -cf - -C "$tmp/all$home" "${parts[@]}" | as_owner python3 -I -c "$program" restore "$home" "$bot" || code=$?
+case $code in 0 | 1) half= ;; esac # 1: it found a problem before it changed anything
+exit "$code"

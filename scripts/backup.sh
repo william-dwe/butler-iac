@@ -19,6 +19,15 @@ tag=agent-state
 
 [ "$EUID" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 [ -s "$RESTIC_PASSWORD_FILE" ] || { echo "missing restic password file: $RESTIC_PASSWORD_FILE" >&2; exit 1; }
+# A restic that is killed leaves its lock, and then every later forget fails. Plain "unlock" removes only locks that are
+# stale (their process is gone, or older than 30 minutes), so a restic that somebody runs by hand keeps its own.
+unlock() {
+  local r
+  for r in "$RESTIC_REPOSITORY" ${REMOTE_RESTIC_REPOSITORY:+"$REMOTE_RESTIC_REPOSITORY"}; do
+    RESTIC_REPOSITORY=$r timeout -s INT -k 10 120 restic unlock >/dev/null 2>&1 || true # fails if there is no repository yet
+  done
+}
+unlock
 restic cat config >/dev/null 2>&1 || { echo "initialising repository $RESTIC_REPOSITORY"; restic init; }
 
 # Any part failing fails the run (and alerts), and none keeps the others from running.
@@ -27,9 +36,11 @@ finish() {
   local rc=$? hive=0 orca=0
   trap - EXIT
   rm -rf "$stage" || rc=1
+  export RESTIC_REPOSITORY=$local_repo
+  [ "$rc" = 0 ] || unlock
   if [ -z "${stopped:-}" ]; then
-    RESTIC_REPOSITORY=$local_repo "$(dirname "$0")/backup-hivestash.sh" || hive=$?
-    RESTIC_REPOSITORY=$local_repo timeout -k 60 "${ORCA_TIMEOUT:-90m}" "$(dirname "$0")/backup-orca.sh" || orca=$?
+    "$(dirname "$0")/backup-hivestash.sh" || { hive=$?; unlock; }
+    "$(dirname "$0")/backup-orca.sh" || { orca=$?; unlock; }
     echo "agent state: exit $rc; hivestash: exit $hive; orca: exit $orca"
   fi
   [ "$rc" != 0 ] || rc=$hive

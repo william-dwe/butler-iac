@@ -4,7 +4,23 @@ import hashlib, json, os, re, shutil, sqlite3, stat, sys, tarfile, tempfile, tim
 
 STATE = ".config/orca/profiles/local-default/profile-state.db"
 # Columns and keys with a sign-in by their name. Hashes (..._hash) cannot be used to sign in and stay.
-SECRET = re.compile(r"(token|secret|password|passphrase|credentials?|cookie|api_?key|private_?key)$", re.I)
+WORD = r"(?:token|secret|password|passphrase|passwd|credential|cookie|authorization|api[_-]?key|access[_-]?key|private[_-]?key)s?"
+SECRET = re.compile(rf"({WORD}|webhook([_-]?url)?s?)$", re.I)
+OPEN = re.compile(r"(env|environment|env_?vars|environment_?variables|headers|auth)$", re.I)  # of a record: any name can be in there
+# Sign-ins inside text, as in the command or the prompt of an automation. What goes is replaced by [removed]. A short number stays (--max-tokens 500).
+VALUE = r"""(?!\d{1,7}(?:\s|$))(?:"[^"]*"|'[^']*'|[^\s"'&]+)"""
+IN_TEXT = [(re.compile(pattern, re.I), by) for pattern, by in (
+    (r"\b(https?://)[^/@\s]+@", r"\1"),
+    (r"\b([a-z][a-z+]*://)[^/@\s:]+:[^/@\s]+@", r"\1"),
+    (r"\b(https?://)([^/\s\"']*hook[^/\s\"']*)/[^\s\"']*", r"\1\2/[removed]"),       # an address that is itself the sign-in
+    (r"\b(https?://[^/\s\"']+)/[^\s\"']*hook[^\s\"']*", r"\1/[removed]"),
+    (rf"([?&][\w.-]*(?:{WORD}|key|sig|signature|auth|code)=)[^&\s\"']*", r"\1[removed]"),
+    (rf"(\bauthorization\b[\"']?\s*[:=]\s*)(?:[\"'][^\"']*|(?:bearer|basic|token)\s+[^\s\"']+|[^\s\"']+)", r"\1[removed]"),
+    (r"(\bbearer\s+)[^\s\"']{6,}", r"\1[removed]"),
+    (rf"((?<![\w-])--?[\w-]*{WORD}(?:\s+|=))(?!-){VALUE}", r"\1[removed]"),                # --api-key x, --auth-token=x
+    (rf"(\b[\w-]*{WORD}[\"']?\s*[=:]\s*){VALUE}", r"\1[removed]"),                        # API_KEY=x, "password": "x"
+    (r"\b(?:gh[pousr]_|github_pat_|glpat-|xox[a-z]-|sk-)[\w-]{16,}", "[removed]"),
+)]
 # Record sets of Orca's profile, and the keys saved of each record. settings, ui, sshTargets and all others stay out.
 # Connections to Slack, Linear and GitHub, and who a bot is shared with, have to be made again.
 BOT = """id name hostId folder folderWorkspaceId projectId agent avatar avatarColor avatarOutfit generatedOverMascot avatarRevision
@@ -64,13 +80,12 @@ def clean(db):
 
 
 def scrub(value):
-    """Without keys that hold sign-ins by their name, and without user, password and query in web addresses."""
-    if isinstance(value, dict): return {k: scrub(v) for k, v in value.items() if not SECRET.search(k)}
+    """Without keys that hold sign-ins by their name, and without what looks like one in text."""
+    if isinstance(value, dict): return {k: scrub(v) for k, v in value.items() if not SECRET.search(k) and not OPEN.match(k)}
     if isinstance(value, list): return [scrub(v) for v in value]
-    if not isinstance(value, str): return value
-    value = re.sub(r"\b(https?://)[^/@\s]+@", r"\1", value)
-    value = re.sub(r"\b([a-z+]+://)[^/@\s:]+:[^/@\s]+@", r"\1", value)
-    return re.sub(r"\b(https?://[^\s?]+)\?\S*(?i:token|secret|password|key)=\S*", r"\1", value)
+    if isinstance(value, str):
+        for pattern, by in IN_TEXT: value = pattern.sub(by, value)
+    return value
 
 
 def records(db):
@@ -103,6 +118,14 @@ def save(home, work, wait, name):
     with open(os.path.join(work, name), "rb") as f: shutil.copyfileobj(f, sys.stdout.buffer)
 
 
+def check(path):
+    db = sqlite3.connect(path)
+    try:
+        if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]: raise ValueError("damaged")
+        db.execute("PRAGMA journal_mode=DELETE")  # one file, no -wal beside it
+    finally: db.close()
+
+
 def put_records(path, saved):
     """Into the profile of an Orca that was started once and is stopped; its settings stay."""
     db = sqlite3.connect(path, timeout=5)
@@ -127,9 +150,23 @@ def restore(home, bot):
         if os.path.islink(os.path.join(home, p)): sys.exit(f"~/{p} is a link; nothing was changed")
     state = os.path.join(home, STATE)
     if not bot and not os.path.isfile(state): sys.exit("start Orca once on this server and stop it, then run this again; nothing was changed")
-    new = tempfile.mkdtemp(prefix="orca-restore-new.", dir=home)
+    new, old = tempfile.mkdtemp(prefix="orca-restore-new.", dir=home), None
+    what = "the snapshot"
     try:
+        # First everything that can go wrong, beside the files in use. After that only names change.
         with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as tar: tar.extractall(new, filter="tar")
+        databases = []
+        if not bot:
+            for what in sorted(set(os.listdir(f"{new}/databases")) - {"orca-records.json"}):
+                check(f"{new}/databases/{what}")
+                databases.append((f"{new}/databases/{what}", f"{home}/.config/orca/{what}"))
+            what = "profile-state.db"
+            copy(state, f"{new}/profile", 30).close()
+            with open(f"{new}/databases/orca-records.json") as f: put_records(f"{new}/profile", json.load(f))
+            check(f"{new}/profile")
+            databases.append((f"{new}/profile", state))
+            for path, _ in databases: os.chmod(path, 0o600)
+        what = "the files"
         old = tempfile.mkdtemp(prefix="orca-before-restore.", dir=home)
         def put(source, target):
             if os.path.lexists(target): os.rename(target, os.path.join(old, os.path.basename(target)))
@@ -144,20 +181,17 @@ def restore(home, bot):
         else:
             for p in (".orca/bots", ".claude/projects", ".config/orca/agent-session-attachments", ".config/orca/bot-memory-history"):
                 if os.path.lexists(f"{new}/{p}"): put(f"{new}/{p}", f"{home}/{p}")
-            stage = f"{new}/databases"
-            for name in sorted(os.listdir(stage)):
-                target = f"{home}/.config/orca/{name}"
-                if name == "orca-records.json":
-                    for end in ("", "-wal", "-shm"):
-                        if os.path.exists(state + end): shutil.copy2(state + end, old)
-                    with open(f"{stage}/{name}") as f: put_records(state, json.load(f))
-                    continue
+            for source, target in databases:
                 for end in ("-wal", "-shm"):  # an old one would spoil the restored database
-                    if os.path.lexists(target + end): os.rename(target + end, os.path.join(old, name + end))
-                put(f"{stage}/{name}", target); os.chmod(target, 0o600)
-        print(f"Restored. What was there before is in ~/{os.path.basename(old)}: delete that when all is well.")
+                    if os.path.lexists(target + end): os.rename(target + end, os.path.join(old, os.path.basename(target) + end))
+                put(source, target)
+    except Exception as e:
+        print(f"{what}: {type(e).__name__}{'; nothing was changed' if not old else ''}", file=sys.stderr)
+        if old: print(f"What was already replaced is in ~/{os.path.basename(old)}", file=sys.stderr)
+        sys.exit(4 if old else 1)
     finally:
         shutil.rmtree(new, ignore_errors=True)
+    print(f"Restored. What was there before is in ~/{os.path.basename(old)}: delete that when all is well.")
 
 
 if __name__ == "__main__":

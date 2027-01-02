@@ -41,7 +41,7 @@ program=$(<"$(dirname "$0")/orca-data.py")
 wait=${ORCA_WAIT:-60}
 for f in "${databases[@]}" orca-records.json; do
   got=0
-  env -i PATH="$PATH" LANG=C.UTF-8 timeout -k 5 $((wait + 240)) setpriv --reuid="$owner" --regid="$owner" --clear-groups --no-new-privs -- \
+  env -i PATH="$PATH" LANG=C.UTF-8 timeout --foreground -k 5 $((wait + 240)) setpriv --reuid="$owner" --regid="$owner" --clear-groups --no-new-privs -- \
     python3 -I -c "$program" save "$home" "$work/owner" "$wait" "$f" </dev/null >"$work/root/$f" || got=$?
   rm -f "$work/owner/$f"*
   if [ "$got" = 0 ]; then mv "$work/root/$f" "$stage/$f"; continue; fi
@@ -171,7 +171,7 @@ fi
 # By host only: snapshots with other paths are counted together.
 forget() {
   restic forget --quiet --tag orca-bots --group-by host --keep-daily 7 --keep-weekly 4 --keep-monthly 6
-  restic forget --quiet --tag orca-bots-bad --group-by host --keep-daily 7
+  restic forget --quiet --tag orca-bots-bad --group-by host --keep-within 7d # counted back from the newest bad one
 }
 forget
 if [ -n "${REMOTE_RESTIC_REPOSITORY:-}" ]; then

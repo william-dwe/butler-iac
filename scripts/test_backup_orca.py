@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The Orca part of scripts/backup.sh (backup-orca.sh) and restore-orca.sh. Same set-up as test_backup.py: made-up data only."""
-import hashlib, json, os, pathlib, re, shutil, sqlite3, subprocess, tempfile, threading, time, unittest
+import datetime, hashlib, json, os, pathlib, re, shutil, signal, sqlite3, subprocess, tempfile, threading, time, unittest
 
 from test_backup import Base, SCRIPTS, files, write
 
@@ -70,6 +70,13 @@ class OrcaBase(Base):
         poisoned["bots"][0]["launch"]["apiKey"] = SECRET
         poisoned["projects"][0]["gitRemoteIdentity"]["pushUrl"] = f"https://me:{SECRET}@example.invalid/tea.git?token={SECRET}"
         poisoned["repos"][0]["env"] = {"A": SECRET}
+        for key in ("apiKeys", "tokens", "Authorization", "webhookUrl", "env", "headers"):
+            poisoned["automations"][0]["bot"][key] = {"x": SECRET}
+        poisoned["automations"][0]["precheck"] = {"command": " ".join((
+            "check --all --max-tokens 500", f"--api-key {SECRET}", f"--auth-token={SECRET}", f"--password '{SECRET} {SECRET}'", f"TEA_API_KEY={SECRET}",
+            f'-H "Authorization: Bearer {SECRET}"', f"https://hooks.example.invalid/services/T0/{SECRET}", f"https://example.invalid/api/webhooks/1/{SECRET}",
+            f"https://files.example.invalid/a?x=1&sig={SECRET}", f"https://files.example.invalid/b?X-Amz-Signature={SECRET}&y=2",
+            "https://example.invalid/search?q=tea --fast"))}
         self.make_state({**poisoned, "settings": {"opencodeSessionCookie": SECRET}, "ui": {"x": SECRET}, "sshTargets": [SECRET]})
         with self.database("orchestration.db") as con:
             con.execute("PRAGMA secure_delete=OFF")  # Orca's SQLite may not wipe what is deleted, as Ubuntu's does
@@ -138,7 +145,9 @@ class Saved(OrcaBase):
                     self.assertFalse([1 for v in everything if word.encode() in (v if isinstance(v, bytes) else v.encode())], word)
                 saved = json.loads((stage / "orca-records.json").read_text())
                 expected = json.loads(json.dumps(RECORDS))
-                expected["projects"][0]["gitRemoteIdentity"]["pushUrl"] = "https://example.invalid/tea.git"
+                expected["projects"][0]["gitRemoteIdentity"]["pushUrl"] = "https://example.invalid/tea.git?token=[removed]"
+                check = saved["automations"]["value"][0].pop("precheck")["command"]  # what is no sign-in stays
+                self.assertRegex(check, r"^check --all --max-tokens 500 --api-key .*https://example\.invalid/search\?q=tea --fast$")
                 self.assertEqual({k: v["value"] for k, v in saved.items()}, expected)
                 # Blanked, and nothing else changed.
                 self.assertEqual(self.query(stage / "orchestration.db", "SELECT * FROM mail_wake_attempts"), [("pane1", None, "a-hash")])
@@ -292,14 +301,12 @@ wait $p
         self.orca_backup(fails="orchestration.db: not saved")
         self.assertRestSaved("orchestration.db")
 
-    def test_time_limit_for_the_whole_part(self):
-        self.stand_in("restic", f"""#!/bin/sh
-case "$*" in *orca-bots*) sleep 60 ;; esac
-exec {shutil.which("restic")} "$@"
-""")
-        begin = time.monotonic()
-        self.check(self.run_script("backup.sh", ORCA_TIMEOUT="8"), "hivestash: exit 0; orca: exit 124")
-        self.assertLess(time.monotonic() - begin, 50)
+    def test_old_bad_snapshots_go_when_a_new_one_is_made(self):
+        old = (datetime.datetime.now() - datetime.timedelta(days=9)).strftime("%Y-%m-%d %H:%M:%S")
+        self.restic("local", "backup", "-q", "--host", "vps", "--tag", "orca-bots-bad", "--time", old, str(self.home / "data"))
+        (self.orca / "bot-work.sqlite").unlink()
+        self.orca_backup(fails="not saved")
+        self.assertEqual(len(self.snapshots("local", "orca-bots-bad")), 1)
 
     def test_file_name_with_a_line_break_stays_out_of_the_log(self):
         (self.home / BOT / "memory/a\nprivate-name.md").write_text("x")
@@ -355,6 +362,73 @@ echo x >> {self.t}/looks; echo Avail
         self.assertEqual(self.tags("drive"), ["good"])
 
 
+class Stopped(OrcaBase):
+    """The real restic, stopped while it writes. Its lock must not keep the next night from running."""
+    def stop_during(self, command, how, everything=True):
+        """Runs backup.sh and stops it, or only restic, when restic does this, slowed down, and has its lock."""
+        (self.home / ".hermes/big").write_bytes(os.urandom(6 * 2**20))
+        (self.home / PROJECTS / f"-made-up/{CHAT}.jsonl").write_bytes(os.urandom(6 * 2**20))
+        real = shutil.which("restic")
+        self.stand_in("restic", f"""#!/bin/sh
+case "$*" in *--dry-run*) ;; {command}) exec {real} --limit-upload 500 "$@" ;; esac
+exec {real} "$@"
+""")
+        repo = self.t / ("drive" if command.startswith("copy") else "local")
+        with open(self.t / "out", "w+") as out:
+            run = subprocess.Popen(["fakeroot", str(SCRIPTS / "backup.sh")], stdout=out, stderr=out, start_new_session=True,
+                                   env={**self.env, "RESTIC_PASSWORD_FILE": str(self.t / "cfg/backup.pass")})
+            restic, end = None, time.monotonic() + 60
+            while not restic or not list((repo / "locks").iterdir()):
+                self.assertLess(time.monotonic(), end, (self.t / "out").read_text())
+                for p in pathlib.Path("/proc").glob("[0-9]*"):
+                    try:
+                        if f"{real}\0--limit-upload\0" in (p / "cmdline").read_text() and os.getsid(int(p.name)) == run.pid: restic = int(p.name)
+                    except OSError:
+                        pass
+                time.sleep(0.02)
+            time.sleep(0.5)
+            os.killpg(run.pid, how) if everything else os.kill(restic, how)
+            self.assertNotEqual(run.wait(90), 0)
+        self.out = (self.t / "out").read_text()
+        (self.t / "bin/restic").unlink()
+        return repo
+
+    def next_night(self):
+        self.check(self.run_script("backup.sh"), "")
+        self.assertIn("agent state: exit 0; hivestash: exit 0; orca: exit 0", self.out)
+        for repo in ("local", "drive"):
+            self.assertEqual(list((self.t / repo / "locks").iterdir()), [])
+            for tag in ("agent-state", "hivestash", "orca-bots"):
+                self.assertTrue(self.snapshots(repo, tag), (repo, tag))
+
+    def test_agent_state_killed(self):
+        repo = self.stop_during('"backup --tag agent-state"*', signal.SIGKILL)
+        self.assertTrue(list((repo / "locks").iterdir()), "no lock was left, so this shows nothing")
+        self.next_night()
+
+    def test_copy_to_drive_killed(self):
+        repo = self.stop_during("copy*--tag*orca-bots*", signal.SIGKILL)
+        self.assertTrue(list((repo / "locks").iterdir()), "no lock was left, so this shows nothing")
+        self.next_night()
+
+    def test_stopped_by_systemd(self):
+        unit = (SCRIPTS.parent / "systemd/backup.service").read_text()
+        how = signal.Signals[re.search(r"(?m)^KillSignal=(\w+)$", unit)[1]]
+        self.stop_during("backup*--tag*orca-bots*", how)
+        self.assertEqual(list((self.t / "local/locks").iterdir()), [])
+        self.assertFalse((self.t / "stage-orca").exists() or (self.t / "stage-orca.work").exists())
+        self.next_night()
+
+    def test_only_restic_stopped(self):  # the parts after it, and the next night, are not held up
+        self.stop_during('"backup --tag agent-state"*', signal.SIGTERM, everything=False)
+        self.assertIn("hivestash: exit 0; orca: exit 0", self.out)
+        self.next_night()
+
+    def test_a_lock_in_use_is_left_alone(self):
+        text = "".join((SCRIPTS / n).read_text() for n in ("backup.sh", "backup-orca.sh", "backup-hivestash.sh"))
+        self.assertNotIn("remove-all", text)
+
+
 class Restore(OrcaBase):
     """restore-orca.sh, called as README.md says."""
     def restore(self, *args, fails=""):
@@ -370,6 +444,8 @@ class Restore(OrcaBase):
         self.out = r.stdout + r.stderr
         self.assertEqual(r.returncode != 0, bool(fails), self.out)
         self.assertIn(fails, self.out)
+        for word in (SECRET, CHAT, "Traceback"):
+            self.assertNotIn(word, self.out)
         self.assertEqual([p for p in self.t.glob("orca-restore.*")] + list(self.home.glob("orca-restore-new.*")), [])
         as_root = [line for line in (self.t / "trace").read_text().splitlines() if re.match(r"\++ (?!env -i |home=|restic |as_owner |printf )", line)]
         self.assertGreater(len(as_root), 5)
@@ -458,6 +534,40 @@ class Restore(OrcaBase):
         self.restore()
         self.assertEqual(files(outside), before)
         self.assertFalse((self.home / PROJECTS).is_symlink() or (self.orca / "bot-work.sqlite").is_symlink())
+
+    def unchanged(self, why):
+        before = files(self.home)
+        self.restore(fails=why)
+        self.assertIn("nothing was changed", self.out)
+        self.assertEqual({k: v for k, v in files(self.home).items() if not k.endswith("-shm")}, before)
+        self.assertTrue((self.t / "systemctl").read_text().endswith("start orca-server.service\n"))
+
+    def test_profile_that_cannot_take_the_records(self):  # found before anything is moved
+        self.new_server()
+        con = sqlite3.connect(self.home / STATE); con.execute("DROP TABLE profile_state_meta"); con.commit(); con.close()
+        self.unchanged("profile-state.db")
+
+    def test_damaged_database_in_the_snapshot(self):
+        self.new_server()
+        target = pathlib.Path(tempfile.mkdtemp(dir=self.t))
+        self.restic("drive", "restore", "latest", "--tag", "orca-bots", "--target", str(target))
+        root = target / str(self.t / "stage-orca").lstrip("/")
+        shutil.copytree(root, self.t / "stage-orca"); write(self.t / "stage-orca/bot-work.sqlite", "broken")
+        self.restic("drive", "backup", "-q", "--tag", "orca-bots", str(self.t / "stage-orca"), str(self.home))
+        self.unchanged("bot-work.sqlite")
+
+    def test_fails_half_way(self):
+        """A folder that cannot be replaced: Orca stays stopped, and it says where the old files are."""
+        self.new_server()
+        write(self.home / BOT / "MEMORY.md", "the new one")
+        history = self.orca / "bot-memory-history/x"
+        write(history, "x"); history.parent.chmod(0o500)  # renaming a folder needs the right to write in it
+        self.addCleanup(lambda: [p.chmod(0o700) for p in self.home.rglob("bot-memory-history")])
+        self.restore(fails="Orca was not started")
+        self.assertEqual((self.t / "systemctl").read_text(), "stop orca-server.service\n")
+        old = self.before("bots")
+        self.assertEqual((old / "tester/MEMORY.md").read_text(), "the new one")
+        self.assertIn(f"~/{old.parent.name}", self.out)
 
     def test_orca_was_never_started(self):
         self.new_server()

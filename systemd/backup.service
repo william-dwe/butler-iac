@@ -11,4 +11,6 @@ ExecStart=/home/ubuntu/services/butler-iac/scripts/backup.sh
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=3h
+# restic removes its lock on SIGINT, but not on SIGTERM.
+KillSignal=SIGINT
 NoNewPrivileges=yes
