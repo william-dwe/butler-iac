@@ -146,7 +146,7 @@ ansible-playbook playbooks/restore.yml -e backup_file=backups/<name>.tar.zst
 `hivestash-db` is pushed to a private GitHub repository encrypted with `git-remote-gcrypt`. Its key lives in `~/.config/butler-iac/gnupg-hivestash` (`ubuntu`, `0700`); the copy off this VPS is `vault_hivestash_gpg_private_key` in Ansible Vault. Keep `ansible/secret.txt` in a password manager: without it, or the key, the GitHub copy is unreadable.
 
 - **Once, as administrator:** `scripts/hivestash-key.sh` creates the key if missing and stores it in the vault without printing it. Then commit `vault.yml`.
-- **New VPS:** `init.yml` (tag `hivestash`) imports the key from the vault, clones `hivestash` and builds the command. Then run `scripts/hivestash-key.sh --clone <dir>` to restore `hivestash-db`.
+- **New VPS:** `init.yml` (tag `hivestash`) imports the key from the vault, clones `hivestash` and builds the command. Then run `scripts/hivestash-key.sh --clone <dir>` to restore `hivestash-db`. Each later run first switches the checkout to `main` and fast-forwards it to origin; it stops, changing no files, on local changes or commits on `main` that origin lacks.
 
 ### Restore key from old VPS
 
