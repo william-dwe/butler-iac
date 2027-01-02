@@ -106,6 +106,15 @@ systemctl enable --now butler-review-queue.timer
 
 Hermes reaches the shared Chrome only through `http://playwright-mcp:8931/mcp`. `172.30.50.10:9223` (CDP) is on `browser-net` and unreachable from Hermes by design; a timeout there says nothing about the browser.
 
+**Uploads.** `playwright-mcp` reads upload files from its own filesystem, so `job-apply-agent/assets/upload` is mounted read-only into it twice:
+
+| Client | Allowed upload path |
+|---|---|
+| Declares MCP roots (Claude Code sends its working directory) | `<client root>/assets/upload/...`; the client must run in `/home/agentops/workspace/repos/job-apply-agent`, which is mounted at the same path |
+| Declares no roots | `/home/node/files/...` |
+
+`outside allowed roots` means the path is not under the client's first root. Only `assets/upload` is visible to the server, not the rest of the repo.
+
 | Symptom | Meaning | Action |
 |---|---|---|
 | `initializeServer: Timeout 30000ms exceeded` on every tool call | A tab's renderer is hung (often after Chrome hit the 2 GB cap); `playwright-mcp` attaches to every tab and waits for all of them | Close the hung tab: `browser-watchdog.timer` does it within ~10 min, or `BROWSER_WATCHDOG_DRY=1 scripts/browser-watchdog.sh` to look, or close it in `https://browser.williamwibowo.com`. Restarting `playwright-mcp` does not help |
