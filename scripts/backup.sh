@@ -29,7 +29,7 @@ finish() {
   rm -rf "$stage" || rc=1
   if [ -z "${stopped:-}" ]; then
     RESTIC_REPOSITORY=$local_repo "$(dirname "$0")/backup-hivestash.sh" || hive=$?
-    RESTIC_REPOSITORY=$local_repo "$(dirname "$0")/backup-orca.sh" || orca=$?
+    RESTIC_REPOSITORY=$local_repo timeout -k 60 "${ORCA_TIMEOUT:-90m}" "$(dirname "$0")/backup-orca.sh" || orca=$?
     echo "agent state: exit $rc; hivestash: exit $hive; orca: exit $orca"
   fi
   [ "$rc" != 0 ] || rc=$hive

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """scripts/backup.sh with its Hivestash part: real restic, throwaway repositories and password, made-up data, fakeroot for root."""
-import json, os, pathlib, re, shutil, signal, sqlite3, subprocess, tempfile, threading, time, unittest
+import hashlib, json, os, pathlib, re, shutil, signal, sqlite3, subprocess, tempfile, threading, time, unittest
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
@@ -107,6 +107,30 @@ class Base(unittest.TestCase):
                     "HIVESTASH_DB": str(self.db), "HIVESTASH_STATE_DIR": str(self.state),
                     "HIVESTASH_STAGE": str(t / "stage-hivestash"), "HIVESTASH_WAIT": "2",
                     "ORCA_STAGE": str(t / "stage-orca"), "ORCA_WAIT": "5"}
+        self.env["ORCA_OWNER"] = str(os.getuid())
+        # The real one drops root for the given user. Here it only leaves fakeroot.
+        self.stand_in("setpriv", "#!/bin/sh\n"
+                      "while [ \"$1\" != -- ]; do shift; done; shift; unset LD_PRELOAD FAKEROOTKEY; exec \"$@\"\n")
+        self.make_state({"bots": []})
+
+    def make_state(self, records):
+        """Orca's profile database, with its real tables."""
+        state = self.home / ".config/orca/profiles/local-default/profile-state.db"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.unlink(missing_ok=True)
+        con = sqlite3.connect(state)
+        con.executescript("""CREATE TABLE profile_state_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+            CREATE TABLE profile_state_documents (domain TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL, domain_version INTEGER NOT NULL,
+                revision INTEGER NOT NULL, updated_at INTEGER NOT NULL, content_hash TEXT NOT NULL);
+            CREATE TABLE profile_state_document_parts_meta (domain TEXT PRIMARY KEY NOT NULL, domain_version INTEGER NOT NULL, revision INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL, content_hash TEXT NOT NULL, legacy_revision INTEGER);
+            CREATE TABLE profile_state_document_parts (domain TEXT NOT NULL, part_key TEXT NOT NULL, ordinal INTEGER NOT NULL, payload TEXT NOT NULL,
+                content_hash TEXT NOT NULL, PRIMARY KEY (domain, part_key));
+            PRAGMA user_version=3; INSERT INTO profile_state_meta VALUES ('profile_id', 'local-default'), ('revision', '5');""")
+        for domain, value in records.items():
+            payload = json.dumps(value)
+            con.execute("INSERT INTO profile_state_documents VALUES (?, ?, 1, 5, 1, ?)", (domain, payload, hashlib.sha256(payload.encode()).hexdigest()))
+        con.commit(); con.close()
 
     def stand_in(self, name, text):
         """Puts a program in front of the real one on PATH."""
