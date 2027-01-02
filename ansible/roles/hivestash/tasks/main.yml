@@ -28,6 +28,33 @@
     update: false
   become_user: "{{ admin_user }}"
 
+# The clone above never updates. Only fast-forwards: nothing is forced, reset or overwritten.
+- name: Bring the hivestash checkout to origin/main
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      export GIT_TERMINAL_PROMPT=0
+      fail() { echo "{{ hivestash_dir }} $1 Then run the playbook again." >&2; exit 1; }
+
+      [ -z "$(git status --porcelain)" ] ||
+        fail "has local changes (see git status). Commit them on a branch other than main, or move them away."
+      branch=$(git symbolic-ref -q --short HEAD || true)
+      [ -n "$branch" ] || [ -n "$(git for-each-ref --count=1 --contains HEAD)" ] ||
+        fail "is on a detached HEAD with commits that no branch or tag holds. Keep them: git branch <name> HEAD."
+      git fetch --quiet origin
+      ! git show-ref -q --verify refs/heads/main || git merge-base --is-ancestor main origin/main ||
+        fail "has commits on main that are not on origin/main. Keep them under another name: git branch -m main <name> (main is then created again from origin)."
+
+      before="$branch $(git rev-parse HEAD)"
+      git switch --quiet --no-overwrite-ignore main
+      git merge --quiet --ff-only --no-overwrite-ignore origin/main
+      [ "$before" = "main $(git rev-parse HEAD)" ] || echo updated
+    chdir: "{{ hivestash_dir }}"
+  become_user: "{{ admin_user }}"
+  register: hivestash_update
+  changed_when: hivestash_update.stdout == "updated"
+  when: not ansible_check_mode
+
 - name: Build the hivestash command
   ansible.builtin.command:
     cmd: /usr/local/bin/go build -o /home/{{ admin_user }}/.local/bin/hivestash ./server/cmd/hivestash
