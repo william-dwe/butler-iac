@@ -4,6 +4,8 @@
 	acme_dns cloudflare {env.CLOUDFLARE_API_TOKEN}
 	https_port {$CADDY_HTTPS_PORT}
 	auto_https disable_redirects
+	# Nothing uses the admin endpoint: a config change recreates the container (config-rev in compose.yml).
+	admin off
 }
 
 (private) {
