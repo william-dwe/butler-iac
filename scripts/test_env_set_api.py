@@ -1,7 +1,10 @@
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import tempfile
@@ -9,6 +12,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 from http.server import HTTPServer
 
 SCRIPT = pathlib.Path(__file__).with_name("env-set-api.py")
@@ -100,6 +104,41 @@ class EnvSetApiTest(unittest.TestCase):
         for value in ("!#%&()*+,-./:;<=>?@[]^_{|}~ x", "{me@example.com: [a, b], you@example.com: [c]}",
                       "https://example.com/a?b=c&d=%20#e", "not encrypted: abc"):
             self.assertEqual(api.set_key("FOO_KEY", value, self.repo)[0], 200, value)
+
+    def test_rejects_invalid_unicode(self):
+        for value in ("a\ud800b", "a\udcffb", "\udfff"):
+            self.assertEqual(api.set_key("FOO_KEY", value, self.repo)[0], 400, ascii(value))
+        self.assertEqual((self.repo / ".env").read_text(), self.before)
+        self.assertEqual(api.set_key("FOO_KEY", "caf\u00e9 \U0001f600", self.repo)[0], 200)
+
+    def test_caddyfile_keys_take_one_plain_word(self):
+        (self.repo / ".env.example").write_text("FOO_KEY=x\nBUTLER_LOGIN=x\nPUBLIC_BIND_IP=\n")
+        for key in ("BUTLER_LOGIN", "PUBLIC_BIND_IP"):
+            for value in ("a{b", "a}b", "a b", " ab", "ab ", "a\u00a0b"):
+                code, msg = api.set_key(key, value, self.repo)
+                self.assertEqual((code, msg), (400, api.UNSUPPORTED_CADDY), (key, value))
+        self.assertEqual((self.repo / ".env").read_text(), self.before)
+        self.assertEqual(api.set_key("BUTLER_LOGIN", "me+x@example.com", self.repo)[0], 200)
+        self.assertEqual(api.set_key("FOO_KEY", "{a: [b, c]}", self.repo)[0], 200)
+
+    def test_caddyfile_key_list_is_complete(self):
+        root = SCRIPT.parent.parent
+        used = set(re.findall(r"\{\$([A-Z0-9_]+)", (root / "manifests/caddy/Caddyfile").read_text()))
+        self.assertEqual(used & set(api.allowed_keys(root)), api.CADDYFILE_KEYS)
+
+    def test_failed_dotenvx_run_gives_a_fixed_answer(self):
+        port = self.serve()
+        post = dict(body={"key": "FOO_KEY", "value": "made-up-value"}, Origin=ORIGIN, **{"Content-Type": "application/json"})
+        for error in (subprocess.TimeoutExpired(["dotenvx", "set", "made-up-value"], 20), OSError("made-up-value"), ValueError("made-up-value")):
+            output = io.StringIO()
+            with mock.patch.object(api.subprocess, "run", side_effect=error), \
+                    contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                try:
+                    answer = self.call(port, "POST", "/_env/set", **post)
+                except OSError:
+                    answer = "connection dropped"
+            self.assertEqual(answer, (500, {"ok": False, "message": "dotenvx set failed or took too long; try again"}))
+            self.assertNotIn("made-up-value", output.getvalue())
 
     def serve(self):
         os.environ.update(BUTLER_LOGIN=LOGIN, BUTLER_WEB_ORIGIN=ORIGIN)
