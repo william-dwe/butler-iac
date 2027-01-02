@@ -181,7 +181,9 @@ sudo -E restic restore latest --tag agent-state --target /var/tmp/restore --incl
 - **Saved:** all of `/home/ubuntu/services/hivestash-db` with `.git` and files not committed, and from the volume `butler-iac_hivestash_state` only `approved-skills.json` and `skill-proposals/<id>.json`.
 - **Left out:** `.env` files in the notes folder, and everything else in the volume, above all `private.db` (agent sign-ins, Hivestash keys and the key that signs tokens). Serve makes a new one at its next start. After a restore onto an empty volume, sign the agents in again and make new keys on the dashboard.
 - **Consistent without a lock:** the files are copied to a root-only folder, and the copy counts only if no file changed meanwhile and no Git lock was there. Otherwise it tries again for a minute. The committer is never held up. `git fsck` then checks the copy, without the settings or hooks of the notes.
-- **The run fails, and alerts,** if the notes or the state cannot be copied (no Hivestash snapshot that night), or if a Git lock stays or `git fsck` finds damage (the snapshot is made anyway and no older one is forgotten). The agent-state backup is made in every case.
+- **The run fails, and alerts,** if the notes or the state cannot be copied (no Hivestash snapshot that night), or if a Git lock stays or `git fsck` finds damage (the snapshot is made anyway, with the extra tag `hivestash-bad`, and no older one is forgotten that night). The agent-state backup is made in every case.
+- **Disk space:** needs twice the size of the notes plus 1 GiB free, for the plain copy and a first snapshot; otherwise it fails as above.
+- **Known limit:** if `approved-skills.json` disappears, the run only logs it and succeeds, because the file is also missing before the first approval. Older snapshots still have it until they are forgotten.
 - **Encrypted:** restic encrypts contents and file names here, before rclone sends anything to Drive.
 
 Restore, in a root shell (`sudo -i`). The Hivestash containers and their volume must exist, so deploy first on a new VPS. GitOps would start the containers again, so its timer is stopped too.
@@ -192,8 +194,9 @@ export RESTIC_REPOSITORY=/home/ubuntu/backups/restic RESTIC_PASSWORD_FILE=/home/
 db=/home/ubuntu/services/hivestash-db
 vol=$(docker volume inspect -f '{{.Mountpoint}}' butler-iac_hivestash_state)
 restic snapshots --tag hivestash
+snapshot=ID                  # from that list: the newest one without the tag hivestash-bad (plain "latest" may be a bad one)
 tmp=$(mktemp -d /var/tmp/hivestash-restore.XXXXXX)          # readable by root only
-restic restore latest --tag hivestash --target "$tmp"       # or a snapshot ID instead of latest
+restic restore "$snapshot" --target "$tmp"
 from=$tmp/var/tmp/hivestash-backup-stage
 
 systemctl stop gitops-pull-apply.timer gitops-pull-apply.service
@@ -204,7 +207,10 @@ docker stop butler-iac-hivestash-serve-1 butler-iac-hivestash-committer-1
 cp -a "$from/notes" "$db"
 chown -R 1000:1000 "$db"
 sudo -u ubuntu git -C "$db" fsck --full
-cat "$db/.git/index.lock"    # normally: No such file. If it says "Writer":"hivestash", leave it: the committer finishes that commit. Otherwise delete it.
+# Locks, normally none. Git refuses to commit while one is there, so all go but an index.lock that says
+# "Writer":"hivestash": with that one the committer finishes its commit when it starts.
+find "$db/.git" -name '*.lock'
+find "$db/.git" -name '*.lock' ! \( -path "$db/.git/index.lock" -exec grep -q '"Writer":"hivestash"' {} \; \) -print -delete
 
 # Approvals and proposals. Serve runs as uid 1000 too; private.db in the volume is left alone.
 [ ! -e "$from/state/approved-skills.json" ] || install -o 1000 -g 1000 -m 600 "$from/state/approved-skills.json" "$vol/approved-skills.json"

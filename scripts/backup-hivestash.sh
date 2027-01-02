@@ -86,9 +86,10 @@ def attempt(last):
     if not {".git/HEAD", ".git/objects", ".git/refs"} <= n1.keys(): raise Refused("not a Git repository of its own")
     if ".git/objects/info/alternates" in n1: raise Refused("part of its history is in another folder")
     if locked(n1) and not last: raise Changed
-    if size + size2 > shutil.disk_usage(stage).free - 2**30: raise Refused("less than 1 GiB would stay free on the disk")
+    for part in ("notes", "state"): shutil.rmtree(os.path.join(stage, part), ignore_errors=True)  # of the last attempt
+    # Twice: the plain copy, and a first snapshot of nearly the same size in the local repository on the same disk.
+    if 2 * (size + size2) > shutil.disk_usage(stage).free - 2**30: raise Refused("not enough free space (twice the size and 1 GiB)")
     time.sleep(0.05)  # longer than a tick of the file times, so that any later change shows
-    for part in ("notes", "state"): shutil.rmtree(os.path.join(stage, part), ignore_errors=True)
     n2 = walk(db, keep_note, os.path.join(stage, "notes"))[0]
     where = "state"
     s2 = walk(state, keep_state, os.path.join(stage, "state"))[0]
@@ -137,10 +138,13 @@ safe_git() {
 }
 history_ok >/dev/null 2>&1 || { echo "hivestash: git fsck found damage in the notes; the copy is saved as it is" >&2; rc=1; }
 
+tags=(--tag "$tag")
+[ "$rc" = 0 ] || tags+=(--tag "$tag-bad") # so that a restore can pass it over
 nameless() { grep -vF -- "$stage" || true; } # drops lines that name a file
-restic backup --quiet --tag "$tag" --host vps "$stage" 2>&1 | nameless
+restic backup --quiet "${tags[@]}" --host vps "$stage" 2>&1 | nameless
 
-# Nothing is forgotten after a bad run, so bad copies never push out good ones. backup.sh prunes on Sundays.
+# A bad run forgets nothing, so good snapshots stay for as long as runs keep failing. The next good run counts the bad
+# ones like any other, and they can then take the place of good ones. backup.sh prunes on Sundays.
 forget() { [ "$rc" != 0 ] || restic forget --quiet --tag "$tag" --keep-daily 7 --keep-weekly 4 --keep-monthly 6; }
 forget
 if [ -n "${REMOTE_RESTIC_REPOSITORY:-}" ]; then

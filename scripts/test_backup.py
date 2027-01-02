@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """scripts/backup.sh with its Hivestash part: real restic, throwaway repositories and password, made-up data, fakeroot for root."""
-import json, os, pathlib, re, shutil, subprocess, tempfile, threading, time, unittest
+import json, os, pathlib, re, shutil, signal, subprocess, tempfile, threading, time, unittest
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
@@ -10,6 +10,30 @@ PROPOSAL = "skill-proposals/" + "ab" * 16 + ".json"
 SECRET = "made-up-signing-key"
 SECRET_FILES = ["private.db", "private.db-journal", "private.db-wal", "public.db", "approved-skills.json.lock",
                 "approved-skills.json.new", "skill-proposals/lock", "skill-proposals/" + "ab" * 16 + ".json.new", "later.key"]
+
+# Stands in for restic and then runs it: HOLD stops the agent-state backup for a moment, COMPLAIN names a note as restic would.
+RESTIC = f"""#!/bin/sh
+case "$*" in
+  "backup --tag agent-state "*) [ -z "$HOLD" ] || {{ echo $PPID > "$HOLD"; sleep 2; }} ;;
+  "backup "*"--tag hivestash "*) [ -z "$COMPLAIN" ] || printf 'error: open %s/notes/wiki/tea.md: bad\\nFatal: made up\\n' "$HIVESTASH_STAGE" >&2 ;;
+esac
+exec {shutil.which("restic")} "$@"
+"""
+# Put in front of the copying program: FREE is the free space it sees; the file REWRITE changes, once, when half of it is read.
+PRELUDE = """
+import collections, os, shutil
+if os.environ.get("FREE"):
+    shutil.disk_usage = lambda path: collections.namedtuple("usage", "free")(int(os.environ["FREE"]))
+def copy(src, dst, plain=shutil.copyfileobj, todo=[os.environ.get("REWRITE")]):
+    if os.readlink(f"/proc/self/fd/{src.fileno()}") == todo[0]:
+        todo.clear(); todo.append(None)
+        size = os.fstat(src.fileno()).st_size
+        dst.write(src.raw.read(size // 2))
+        with open(os.environ["REWRITE"], "r+b") as f:
+            f.write(b"n" * size)
+    plain(src, dst)
+shutil.copyfileobj = copy
+"""
 
 
 def git(cwd, *args):
@@ -75,11 +99,25 @@ class Base(unittest.TestCase):
                     "HIVESTASH_DB": str(self.db), "HIVESTASH_STATE_DIR": str(self.state),
                     "HIVESTASH_STAGE": str(t / "stage-hivestash"), "HIVESTASH_WAIT": "2"}
 
-    def backup(self, fails="", script="backup.sh", **env):
-        """fails: it must fail, and say this. script="backup-hivestash.sh" runs that part alone, as backup.sh would."""
+    def stand_in(self, name, text):
+        """Puts a program in front of the real one on PATH."""
+        write(self.t / "bin" / name, text)
+        (self.t / "bin" / name).chmod(0o755)
+        self.env["PATH"] = f"{self.t}/bin:{os.environ['PATH']}"
+
+    def patch_copying(self):
+        write(self.t / "prelude.py", PRELUDE)
+        self.stand_in("python3", f'#!/bin/sh\ncat "{self.t}/prelude.py" - | {shutil.which("python3")} "$@"\n')
+
+    def run_script(self, script, **env):
         r = subprocess.run(["fakeroot", str(SCRIPTS / script)], capture_output=True, text=True, timeout=120,
                            env={**self.env, "RESTIC_PASSWORD_FILE": str(self.t / "cfg/backup.pass"), **env})
         self.out = r.stdout + r.stderr
+        return r
+
+    def backup(self, fails="", script="backup.sh", **env):
+        """fails: it must fail, and say this. script="backup-hivestash.sh" runs that part alone, as backup.sh would."""
+        r = self.run_script(script, **env)
         self.assertEqual(r.returncode != 0, bool(fails), self.out)
         self.assertIn(fails, self.out)
         self.assertFalse((self.t / "stage-hivestash").exists(), "the plain copy was left behind")
@@ -105,6 +143,11 @@ class Base(unittest.TestCase):
             self.assertEqual(len(self.snapshots(repo, "agent-state")), 1, repo)
             self.assertIn(f"{self.home}/data/file.txt", self.restic(repo, "ls", "latest", "--tag", "agent-state"))
 
+    def assertBadTag(self, *bad):
+        """Which Hivestash snapshots, oldest first, are marked bad, in both repositories."""
+        for repo in ("local", "drive"):
+            self.assertEqual([("hivestash-bad" in s["tags"]) for s in self.snapshots(repo, "hivestash")], list(bad), repo)
+
     def assertNothingSaved(self):
         for repo in ("local", "drive"):
             self.assertEqual(self.snapshots(repo, "hivestash"), [], repo)
@@ -115,6 +158,7 @@ class GoodRun(Base):
         before, state_before = files(self.db), files(self.state)
         self.backup()
         self.assertAgentStateSaved()
+        self.assertBadTag(False)
         self.assertEqual(files(self.db), before)
         self.assertEqual(files(self.state), state_before)
         expected = {k: v for k, v in before.items() if k != ".env"}
@@ -175,6 +219,27 @@ class GoodRun(Base):
         notes = self.restore() / "notes"
         self.assertEqual({(notes / n).read_text() for n in names}, {"new"})
 
+    def test_file_rewritten_while_it_is_read(self):
+        self.patch_copying()
+        for path, saved in ((self.db / "inbox/big.md", "notes/inbox/big.md"), (self.state / "approved-skills.json", "state/approved-skills.json")):
+            with self.subTest(saved):
+                write(path, "o" * 200_000)
+                self.backup(script="backup-hivestash.sh", HIVESTASH_WAIT="30", REWRITE=str(path))
+                self.assertEqual(path.read_text(), "n" * 200_000)
+                self.assertEqual(set((self.restore() / saved).read_text()), {"n"})
+
+    def test_old_snapshots_are_forgotten_in_both_repositories(self):
+        for _ in range(3):  # restic keeps the newest of a day, and the oldest of all
+            self.backup(script="backup-hivestash.sh", REMOTE_RESTIC_REPOSITORY=str(self.t / "drive"))
+        self.assertBadTag(False, False)
+
+    def test_free_space(self):  # room for the copy and for as much again in the repository, and 1 GiB
+        self.patch_copying()
+        write(self.db / "inbox/big.md", "x" * 10 * 2**20)
+        self.backup(fails="not enough free space", script="backup-hivestash.sh", FREE=str(2**30 + 15 * 2**20))
+        self.assertNothingSaved()
+        self.backup(script="backup-hivestash.sh", FREE=str(2**30 + 25 * 2**20))
+
     def test_waits_for_a_commit_in_progress(self):  # index.lock there, committed, not yet in place; see hivestashdb_commit.go
         git(self.db, "commit", "-q", "-a", "-m", "three")
         write(self.db / ".git/index.lock", '{"Writer":"hivestash","Changes":[]}')
@@ -229,15 +294,17 @@ class BadRun(Base):
         write(self.db / ".git/index.lock", journal)
         self.backup(fails="a Git lock stayed")
         self.assertAgentStateSaved()
+        self.assertBadTag(True)
         self.assertEqual((self.db / ".git/index.lock").read_text(), journal)
         self.assertEqual((self.restore("drive") / "notes/.git/index.lock").read_text(), journal)
 
     def test_damaged_history_is_saved_but_reported_and_old_snapshots_stay(self):
-        self.backup(script="backup-hivestash.sh")
+        for _ in range(2):
+            self.backup(script="backup-hivestash.sh", REMOTE_RESTIC_REPOSITORY=str(self.t / "drive"))
         blob = git(self.db, "rev-parse", "HEAD~1:wiki/tea.md")
         (self.db / ".git/objects" / blob[:2] / blob[2:]).unlink()
-        self.backup(fails="git fsck found damage", script="backup-hivestash.sh")
-        self.assertEqual(len(self.snapshots("local", "hivestash")), 2)  # forget would keep one a day
+        self.backup(fails="git fsck found damage", script="backup-hivestash.sh", REMOTE_RESTIC_REPOSITORY=str(self.t / "drive"))
+        self.assertBadTag(False, False, True)  # forget would drop the second
 
     def test_history_kept_elsewhere(self):
         write(self.db / ".git/objects/info/alternates", "/somewhere/else\n")
@@ -249,6 +316,51 @@ class BadRun(Base):
         (self.home / "workspace/file.txt").chmod(0)
         self.backup(fails="agent state: exit 3; hivestash: exit 0")
         self.restore("drive")
+
+    def test_what_restic_says_about_a_note_is_not_shown(self):
+        self.stand_in("restic", RESTIC)
+        self.backup(script="backup-hivestash.sh", COMPLAIN="1")  # looks for names of notes in the output
+        self.assertIn("Fatal: made up", self.out)
+
+    def test_stopped_during_agent_state(self):  # as at the unit's time limit: the Hivestash part must not start then
+        self.stand_in("restic", RESTIC)
+        hold = self.t / "hold"
+
+        def stop():
+            while not (hold.exists() and hold.read_text().strip()):
+                time.sleep(0.01)
+            os.kill(int(hold.read_text()), signal.SIGTERM)
+        threading.Thread(target=stop, daemon=True).start()
+        self.assertEqual(self.run_script("backup.sh", HOLD=str(hold)).returncode, 143, self.out)
+        self.assertNotIn("hivestash:", self.out)
+        self.assertNothingSaved()
+        self.assertFalse((self.t / "stage-agent").exists())
+
+    def test_stopped_while_copying(self):  # the plain copy is deleted after the copying ended, not under its hands
+        write(self.db / ".git/index.lock", "")  # keeps it waiting
+        alive = []
+
+        def stop():
+            copying = None
+            while not copying:
+                time.sleep(0.01)
+                for p in pathlib.Path("/proc").glob("[0-9]*"):
+                    try:
+                        if f"\0{self.t}/stage-hivestash\0" in (p / "cmdline").read_text():
+                            copying, parent = p, int(re.search(r"PPid:\s+(\d+)", (p / "status").read_text())[1])
+                    except OSError:
+                        pass
+            os.kill(parent, signal.SIGTERM)
+            while pathlib.Path(f"/proc/{parent}").exists():
+                time.sleep(0.01)
+            alive.append(copying.exists())
+        t = threading.Thread(target=stop, daemon=True)
+        t.start()
+        self.assertEqual(self.run_script("backup-hivestash.sh").returncode, 143, self.out)
+        t.join(10)
+        self.assertEqual(alive, [False])
+        self.assertFalse((self.t / "stage-hivestash").exists())
+        self.assertNothingSaved()
 
     def test_drive_fails(self):
         shutil.rmtree(self.t / "drive"); write(self.t / "drive", "not a repository")
