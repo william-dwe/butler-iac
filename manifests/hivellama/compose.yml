@@ -5,10 +5,10 @@ name: hivellama # ignored when included from the root docker-compose.yml (projec
 services:
   hivellama:
     build:
-      context: https://github.com/william-dwe/hivellama.git#aeea20995ac7bc2a6c6bf93d57c6aa949a2e7c60
+      context: https://github.com/william-dwe/hivellama.git#7494d8bc1b600eac1359a0a8ead67c78008f6a98
       args:
-        HIVE_VERSION: v1.3.0
-    image: butler-iac/hivellama:aeea20995ac7
+        HIVE_VERSION: v1.3.0-14-g7494d8b
+    image: butler-iac/hivellama:7494d8bc1b60
     pull_policy: build
     container_name: hivellama
     restart: unless-stopped
@@ -19,6 +19,9 @@ services:
       HIVE_LISTEN: ":11600"
       HIVE_CONFIG: /etc/hive/hive.yaml
       HIVE_KEYS: /var/lib/hive/keys.json
+      # Caddy (host network) reaches the hub from this address, so its X-Forwarded-For names the client for the sign-in limits.
+      # One address only. Programs on this server share it and can choose the address they are counted under.
+      HIVE_TRUSTED_PROXIES: ${TAILSCALE_IP}
     ports:
       # Workers connect over Tailscale. Docker-published ports bypass UFW, so never bind 0.0.0.0.
       - "${TAILSCALE_IP:?set TAILSCALE_IP in .env}:11600:11600"

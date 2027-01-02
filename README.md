@@ -326,7 +326,7 @@ On a new host, run `ansible-playbook playbooks/services.yml --tags hivellama` be
 The dashboard and the API are at `https://hivellama.williamwibowo.com` (Caddy, tailnet only) and still at `http://<tailscale-ip>:11600`.
 Workers can use either. From v1.3.0 they accept an `https` hub URL whose name has a Tailscale address and a valid certificate; check-ins through it also depend on Caddy.
 Before using `https` on a device that already has an older version, run `git pull` in its `hivellama` folder (on a Mac worker, also remove `bin/hive-worker`). An older `./hive` can replace the worker's key and then stop at the `https` URL.
-Everyone who comes through Caddy shares one limit of 10 wrong sign-ins and 5 join requests a minute, because the hub sees only Caddy's address.
+The limits of 10 wrong sign-ins and 5 join requests a minute count each device's own address, through Caddy too, because the hub trusts the address Caddy connects from (`HIVE_TRUSTED_PROXIES`, the server's Tailscale address). Programs on the server share that address and can choose the address they are counted under.
 
 ```bash
 docker exec hivellama /hive hub add-worker <name>   # prints that worker's key, once
