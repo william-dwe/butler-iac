@@ -10,6 +10,7 @@ services:
     environment:
       BUTLER_BIND: "0.0.0.0"
       BUTLER_DATA: /data
+      BUTLER_SECRET_STATE: /state
       BUTLER_LOGIN: ${BUTLER_LOGIN:?BUTLER_LOGIN required}
       BUTLER_ORIGIN: ${BUTLER_ORIGIN:?BUTLER_ORIGIN is required}
       BUTLER_WEB_ORIGIN: ${BUTLER_WEB_ORIGIN:?BUTLER_WEB_ORIGIN is required}
@@ -24,6 +25,7 @@ services:
       - 127.0.0.1:8765:8765
     volumes:
       - /home/agentops/data/butler:/data
+      - butler_secret_state:/state
       - type: bind
         source: ${WIKI_DIR:?WIKI_DIR is required}
         target: ${WIKI_DIR:?WIKI_DIR is required}
@@ -47,6 +49,9 @@ services:
       BUTLER_WEB_ORIGIN: ${BUTLER_WEB_ORIGIN:?BUTLER_WEB_ORIGIN is required}
     ports:
       - 127.0.0.1:3100:3100
+
+volumes:
+  butler_secret_state: {}
 
 networks:
   # Shared with hermes-gateway (scripts/butler-review-queue.sh curls backend:8765). Name kept from the old standalone project.
