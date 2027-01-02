@@ -17,9 +17,9 @@ REPO = pathlib.Path(os.environ.get("ENV_API_REPO") or pathlib.Path(__file__).res
 DENY = {"DOTENV_PUBLIC_KEY", "TAILSCALE_IP", "BUTLER_ORIGIN", "BUTLER_WEB_ORIGIN"}
 # dotenvx and Compose give these characters (and the prefix) a meaning of their own, so a value with them would not arrive as entered.
 UNSUPPORTED = "not saved: the value must not contain $ ` \" ' or \\, and must not start with encrypted:. Use a value without them."
-# These land in the text of manifests/caddy/Caddyfile, where braces and spaces are syntax. A test keeps the list complete.
+# These land in the text of manifests/caddy/Caddyfile, where many characters are syntax. A test keeps the list complete.
 CADDYFILE_KEYS = {"BUTLER_LOGIN", "PUBLIC_BIND_IP"}
-UNSUPPORTED_CADDY = "not saved: the value for this key must not contain spaces, { or }."
+UNSUPPORTED_CADDY = "not saved: the value for this key may contain only letters (a-z), digits and . _ % + @ : -"
 GIT_ID = ["-c", "user.name=Ubuntu", "-c", "user.email=ubuntu@localhost.localdomain"]
 
 
@@ -40,7 +40,7 @@ def set_key(key, value, repo=REPO):
         return 400, "value must be 1-4096 valid characters, single line"
     if re.search(r"[$`\"'\\]", value) or value.startswith("encrypted:"):
         return 400, UNSUPPORTED
-    if key in CADDYFILE_KEYS and re.search(r"[{}\s]", value):
+    if key in CADDYFILE_KEYS and not re.fullmatch(r"[A-Za-z0-9._%+@:-]+", value):
         return 400, UNSUPPORTED_CADDY
     # ponytail: dotenvx has no stdin mode, so the value sits in argv for ~100ms (readable via /proc by other local users).
     try:

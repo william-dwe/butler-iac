@@ -6,7 +6,7 @@ Caddy sends `/_env/*` to `scripts/env-set-api.py`, bypassing the Butler backend.
 ## API
 - `GET /_env/keys` -> `[{"key": "BROWSER_PASSWORD", "set": false}, ...]`. Names and set/unset only; values are never returned.
 - `POST /_env/set` with `Content-Type: application/json` and body `{"key": "...", "value": "..."}` -> `{"ok": true, "message": "..."}`.
-  400 bad key/value (key must be in `.env.example`; a value must not contain `$`, a backtick, `"`, `'` or `\`, or start with `encrypted:`; for `BUTLER_LOGIN` and `PUBLIC_BIND_IP` also no spaces or braces), 403 auth/origin, 500 failure. The `message` never contains the value.
+  400 bad key/value (key must be in `.env.example`; a value must not contain `$`, a backtick, `"`, `'` or `\`, or start with `encrypted:`; for `BUTLER_LOGIN` and `PUBLIC_BIND_IP` only letters, digits and `. _ % + @ : -`), 403 auth/origin, 500 failure. The `message` never contains the value.
 
 ## Page
 - Route `/secrets`, behind the same Tailscale-login gate as the rest of the dashboard.

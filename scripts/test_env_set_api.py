@@ -114,11 +114,12 @@ class EnvSetApiTest(unittest.TestCase):
     def test_caddyfile_keys_take_one_plain_word(self):
         (self.repo / ".env.example").write_text("FOO_KEY=x\nBUTLER_LOGIN=x\nPUBLIC_BIND_IP=\n")
         for key in ("BUTLER_LOGIN", "PUBLIC_BIND_IP"):
-            for value in ("a{b", "a}b", "a b", " ab", "ab ", "a\u00a0b"):
+            for value in ("a{b", "a}b", "a b", " ab", "ab ", "a\u00a0b", "#ab", "<<ab", "a,b", "a/b", "caf\u00e9"):
                 code, msg = api.set_key(key, value, self.repo)
                 self.assertEqual((code, msg), (400, api.UNSUPPORTED_CADDY), (key, value))
         self.assertEqual((self.repo / ".env").read_text(), self.before)
-        self.assertEqual(api.set_key("BUTLER_LOGIN", "me+x@example.com", self.repo)[0], 200)
+        for key, value in (("BUTLER_LOGIN", "Me_1.x+y%z-w@example.com"), ("PUBLIC_BIND_IP", "192.0.2.1"), ("PUBLIC_BIND_IP", "2001:db8::1")):
+            self.assertEqual(api.set_key(key, value, self.repo)[0], 200, value)
         self.assertEqual(api.set_key("FOO_KEY", "{a: [b, c]}", self.repo)[0], 200)
 
     def test_caddyfile_key_list_is_complete(self):
